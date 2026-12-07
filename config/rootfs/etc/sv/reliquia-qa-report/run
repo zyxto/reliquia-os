@@ -1,0 +1,29 @@
+#!/bin/sh
+# Servicio oneshot para pruebas automatizadas en QEMU (activo solo con reliquia.qa=1 en /proc/cmdline).
+if ! grep -qw 'reliquia\.qa=1' /proc/cmdline 2>/dev/null; then
+    sv once /etc/service/reliquia-qa-report 2>/dev/null || sv once . 2>/dev/null || true
+    exit 0
+fi
+
+# Esperar a que udev y los servicios base de runit terminen de estabilizarse en frío.
+if command -v udevadm >/dev/null 2>&1; then
+    udevadm settle --timeout=10 2>/dev/null || true
+fi
+sleep 3
+
+if [ -c /dev/ttyS0 ]; then
+    /usr/local/bin/reliquia-ram-report > /dev/ttyS0 2>&1
+else
+    /usr/local/bin/reliquia-ram-report
+fi
+
+sync
+sv once /etc/service/reliquia-qa-report 2>/dev/null || sv once . 2>/dev/null || true
+
+# Apagado limpio en modo QA
+if [ -x /sbin/poweroff ]; then
+    /sbin/poweroff
+elif [ -x /sbin/runit-init ]; then
+    /sbin/runit-init 0
+fi
+exit 0

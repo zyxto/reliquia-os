@@ -1,0 +1,11 @@
+# Bloquea la instalación accidental de systemd como PID 1 o demonio principal.
+# Permite libsystemd0, systemd-standalone-sysusers, systemd-standalone-tmpfiles y udev
+# para compatibilidad total con paquetes de Debian Stable (plan.md sección 4.2).
+
+Package: systemd
+Pin: release *
+Pin-Priority: -1
+
+Package: systemd-sysv
+Pin: release *
+Pin-Priority: -1

@@ -1,0 +1,45 @@
+#!/bin/sh
+# Reporte determinista de RAM y estado del sistema para Fase 0 (QEMU QA y diagnóstico manual).
+set -eu
+
+echo "=== RELIQUIA_REPORT_BEGIN ==="
+
+# 1. Métricas nativas en Rust (antes de invocar Python/smem para no inflar la medición idle)
+echo "--- RELIQUIA_SYSINFO ---"
+if command -v reliquia >/dev/null 2>&1; then
+    reliquia sysinfo
+else
+    echo "reliquia_missing=1"
+fi
+
+echo "--- KERNEL_AND_INIT ---"
+echo "uname=$(uname -r)"
+echo "pid1_comm=$(ps -p 1 -o comm= | tr -d ' ')"
+echo "systemd_installed=$(dpkg-query -W -f='${Status}\n' systemd 2>/dev/null | grep -c 'install ok installed' || true)"
+echo "kernel_count=$(ls -1 /boot/vmlinuz-* 2>/dev/null | wc -l | tr -d ' ')"
+
+echo "--- FREE_KIB ---"
+free -k
+
+echo "--- FREE_MIB ---"
+free -m
+
+echo "--- MEMINFO_SUMMARY ---"
+grep -E '^(MemTotal|MemFree|MemAvailable|Buffers|Cached|SReclaimable|Shmem|Slab|SwapTotal|SwapFree):' /proc/meminfo || true
+
+echo "--- RUNIT_SERVICES ---"
+if command -v sv >/dev/null 2>&1 && [ -d /etc/service ]; then
+    sv status /etc/service/* 2>/dev/null || true
+fi
+
+# 2. Desglose por proceso con smem (ejecutado al final porque smem corre en Python)
+echo "--- SMEM_PROCESSES_KIB ---"
+if command -v smem >/dev/null 2>&1; then
+    smem -a -t -k -c "pid user command pss rss uss" 2>&1 || true
+    echo "--- SMEM_SYSTEM_KIB ---"
+    smem -tw -k 2>&1 || true
+else
+    echo "smem_unavailable=1"
+fi
+
+echo "=== RELIQUIA_REPORT_END ==="

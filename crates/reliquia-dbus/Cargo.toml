@@ -1,0 +1,10 @@
+[package]
+name = "reliquia-dbus"
+description = "Clientes D-Bus en Rust puro (zbus) para NetworkManager, BlueZ, elogind, Polkit y SNI"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+reliquia-core.workspace = true

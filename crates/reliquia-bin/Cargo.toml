@@ -1,0 +1,19 @@
+[package]
+name = "reliquia-bin"
+description = "Binario multi-call único de Reliquia OS (estilo BusyBox) para maximizar código compartido en RAM"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "reliquia"
+path = "src/main.rs"
+
+[dependencies]
+reliquia-core.workspace = true
+reliquia-session.workspace = true
+reliquia-wm.workspace = true
+reliquia-control-center.workspace = true
+reliquia-installer.workspace = true
+reliquia-service-bridge.workspace = true

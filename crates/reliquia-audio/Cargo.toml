@@ -1,0 +1,10 @@
+[package]
+name = "reliquia-audio"
+description = "Integración PipeWire y WirePlumber para audio plug & play sin systemd"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+reliquia-core.workspace = true

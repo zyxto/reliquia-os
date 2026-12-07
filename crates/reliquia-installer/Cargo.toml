@@ -1,0 +1,12 @@
+[package]
+name = "reliquia-installer"
+description = "Instalador gráfico guiado de 5 pasos para Reliquia OS sobre reliquia-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+reliquia-core.workspace = true
+reliquia-ui.workspace = true
+reliquia-dbus.workspace = true

@@ -1,0 +1,13 @@
+[package]
+name = "reliquia-wm"
+description = "Gestor de ventanas ReliquiaWM: WM ICCCM/EWMH, panel, lanzador, bandeja, notificaciones y Polkit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+reliquia-core.workspace = true
+reliquia-ui.workspace = true
+reliquia-dbus.workspace = true
+reliquia-audio.workspace = true

@@ -256,9 +256,9 @@ Cada compilación se valida automáticamente contra 3 perfiles virtuales:
 ## 7. Hoja de Ruta (Roadmap por Fases)
 
 ### Fase 0: Workspace Rust, Pipeline Base y Banco QEMU (Semanas 1–2)
-- [ ] Inicializar Cargo Workspace (`Cargo.toml` con perfiles extremos) y estructura de `crates/` + `build/`.
-- [ ] Crear script reproducible con `mmdebstrap` para generar un rootfs Debian Stable + `runit` + kernel LTS único.
-- [ ] Montar pruebas en **QEMU** con reporte automático de RAM (`free` / `smem`).
+- [x] Inicializar Cargo Workspace (`Cargo.toml` con perfiles extremos) y estructura de `crates/` + `build/`.
+- [x] Crear script reproducible con `mmdebstrap` para generar un rootfs Debian Stable + `runit` + kernel LTS único.
+- [x] Montar pruebas en **QEMU** con reporte automático de RAM (`free` / `smem`).
 - **Entregable:** Imagen booteable en TTY con `runit`, `< 70 MB` RAM.
 
 ### Fase 1: Sistema Base "Core" sin systemd + Plug & Play (Semanas 3–6)

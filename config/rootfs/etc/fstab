@@ -1,0 +1,3 @@
+# Reliquia OS - Fase 0 rootfs fstab
+LABEL=reliquia-root	/	ext4	rw,noatime,errors=remount-ro	0	1
+tmpfs			/tmp	tmpfs	nosuid,nodev,size=25%		0	0

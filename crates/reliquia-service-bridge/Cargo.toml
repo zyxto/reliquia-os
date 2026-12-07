@@ -1,0 +1,10 @@
+[package]
+name = "reliquia-service-bridge"
+description = "Traductor automático de unidades systemd (.service) a servicios runit (hook APT/dpkg)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+reliquia-core.workspace = true

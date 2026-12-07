@@ -1,0 +1,10 @@
+[package]
+name = "reliquia-ui"
+description = "Motor visual nativo en Rust puro: x11rb + MIT-SHM + taffy + tiny-skia + cosmic-text + resvg"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+reliquia-core.workspace = true

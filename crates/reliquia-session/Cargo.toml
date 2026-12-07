@@ -1,0 +1,10 @@
+[package]
+name = "reliquia-session"
+description = "Supervisor de sesión de usuario sin systemd: dbus-daemon, PipeWire, WirePlumber y ReliquiaWM"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+reliquia-core.workspace = true

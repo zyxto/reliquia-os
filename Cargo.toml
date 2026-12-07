@@ -1,0 +1,48 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/reliquia-core",
+    "crates/reliquia-ui",
+    "crates/reliquia-dbus",
+    "crates/reliquia-audio",
+    "crates/reliquia-session",
+    "crates/reliquia-wm",
+    "crates/reliquia-control-center",
+    "crates/reliquia-installer",
+    "crates/reliquia-service-bridge",
+    "crates/reliquia-bin",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+authors = ["Reliquia OS Contributors"]
+repository = "https://github.com/zyxto/pochoclos"
+
+[workspace.dependencies]
+reliquia-core = { path = "crates/reliquia-core" }
+reliquia-ui = { path = "crates/reliquia-ui" }
+reliquia-dbus = { path = "crates/reliquia-dbus" }
+reliquia-audio = { path = "crates/reliquia-audio" }
+reliquia-session = { path = "crates/reliquia-session" }
+reliquia-wm = { path = "crates/reliquia-wm" }
+reliquia-control-center = { path = "crates/reliquia-control-center" }
+reliquia-installer = { path = "crates/reliquia-installer" }
+reliquia-service-bridge = { path = "crates/reliquia-service-bridge" }
+
+[profile.release]
+opt-level = "s"       # Equilibrio óptimo entre tamaño de binario/caché L1 y velocidad
+lto = "fat"           # Optimización global entre todos los crates
+codegen-units = 1     # Máxima optimización e inlining
+panic = "abort"       # Elimina tablas de unwinding (ahorra tamaño y RAM)
+strip = "symbols"     # Binario limpio sin símbolos de debug
+
+# En Fase 2, al añadir tiny-skia como dependencia de reliquia-ui, descomentar:
+# [profile.release.package.tiny-skia]
+# opt-level = 3
+
+[profile.dev]
+opt-level = 0
+debug = true

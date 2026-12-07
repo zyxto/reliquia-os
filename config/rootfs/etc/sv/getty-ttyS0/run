@@ -1,0 +1,6 @@
+#!/bin/sh
+exec 2>&1
+if [ ! -c /dev/ttyS0 ]; then
+    exec pause
+fi
+exec /sbin/agetty -L -o '-p -- \\u' 115200 ttyS0 vt102

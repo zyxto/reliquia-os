@@ -1,0 +1,9 @@
+[package]
+name = "reliquia-core"
+description = "Núcleo compartido de Reliquia OS: configuración, paletas, IPC y lecturas directas de /proc y /sys"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]

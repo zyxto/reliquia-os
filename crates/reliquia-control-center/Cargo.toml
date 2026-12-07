@@ -1,0 +1,13 @@
+[package]
+name = "reliquia-control-center"
+description = "Centro de Control unificado y responsive de Reliquia OS sobre reliquia-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+reliquia-core.workspace = true
+reliquia-ui.workspace = true
+reliquia-dbus.workspace = true
+reliquia-audio.workspace = true
