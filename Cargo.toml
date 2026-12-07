@@ -16,7 +16,7 @@ members = [
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.86"
 license = "MIT OR Apache-2.0"
 authors = ["Reliquia OS Contributors"]
 repository = "https://github.com/zyxto/pochoclos"
@@ -39,9 +39,12 @@ codegen-units = 1     # Máxima optimización e inlining
 panic = "abort"       # Elimina tablas de unwinding (ahorra tamaño y RAM)
 strip = "symbols"     # Binario limpio sin símbolos de debug
 
-# En Fase 2, al añadir tiny-skia como dependencia de reliquia-ui, descomentar:
-# [profile.release.package.tiny-skia]
-# opt-level = 3
+# Rasterizado: velocidad SIMD donde importa, sin inflar el resto del binario.
+[profile.release.package.tiny-skia]
+opt-level = 3
+
+[profile.release.package.tiny-skia-path]
+opt-level = 3
 
 [profile.dev]
 opt-level = 0

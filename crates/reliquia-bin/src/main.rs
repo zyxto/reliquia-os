@@ -7,6 +7,7 @@
 //! - `reliquia-control-center`
 //! - `reliquia-installer`
 //! - `reliquia-service-bridge`
+//! - `reliquia-ui-demo` (demo del motor visual de Fase 2)
 
 use std::env;
 use std::path::Path;
@@ -23,6 +24,7 @@ const APPLETS: &[&str] = &[
     "reliquia-control-center",
     "reliquia-installer",
     "reliquia-service-bridge",
+    "reliquia-ui-demo",
 ];
 
 fn main() -> ExitCode {
@@ -76,6 +78,7 @@ fn dispatch_applet(name: &str, args: &[String]) -> Option<i32> {
         "reliquia-control-center" | "control-center" => Some(reliquia_control_center::run(args)),
         "reliquia-installer" | "installer" => Some(reliquia_installer::run(args)),
         "reliquia-service-bridge" | "service-bridge" => Some(reliquia_service_bridge::run(args)),
+        "reliquia-ui-demo" | "ui-demo" => Some(reliquia_ui::demo::run(args)),
         _ => None,
     }
 }
@@ -255,6 +258,7 @@ fn print_usage() {
     println!("  sysinfo                   Muestra kernel, PID 1 y memoria desde /proc");
     println!("  dbus probe                Verifica servicios del sistema vía D-Bus (zbus)");
     println!("  net [status|devices|wifi] Consulta NetworkManager + iwd vía D-Bus");
+    println!("  ui-demo [--help]          Demo de reliquia-ui (X11, o --screenshot/--qa sin X)");
     println!("  --list                    Lista los applets soportados (para symlinks)");
     println!("  --version                 Muestra la versión");
     println!();

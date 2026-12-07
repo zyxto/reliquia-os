@@ -270,11 +270,12 @@ Cada compilación se valida automáticamente contra 3 perfiles virtuales:
 - **Entregable:** Base Debian sin systemd completa, con audio/red automáticos y pruebas de compatibilidad APT pasando.
 
 ### Fase 2: Motor Visual `reliquia-ui` (Semanas 7–11)
-- [ ] Construir backend `x11rb` + `MIT-SHM` + tracking de *dirty rectangles* + loop `calloop`/`epoll` (0% CPU en idle).
-- [ ] Integrar layout responsive `taffy` (Flexbox/Grid + scrollbars fluidos + breakpoints `< 720 px`).
-- [ ] Integrar `tiny-skia` + `cosmic-text` + `resvg` (renderizado 2D nítido sin GPU 3D).
-- [ ] Crear catálogo base de widgets modernos (botones, toggles, sliders, inputs de texto/contraseña, listas virtuales, tabs, popovers, diálogos) con temas Claro y Oscuro.
+- [x] Construir backend `x11rb` + `MIT-SHM` + tracking de *dirty rectangles* + loop `calloop`/`epoll` (0% CPU en idle).
+- [x] Integrar layout responsive `taffy` (Flexbox/Grid + scrollbars fluidos + breakpoints `< 720 px`).
+- [x] Integrar `tiny-skia` + `cosmic-text` + `resvg` (renderizado 2D nítido sin GPU 3D).
+- [x] Crear catálogo base de widgets modernos (botones, toggles, sliders, inputs de texto/contraseña, listas virtuales, tabs, popovers, diálogos) con temas Claro y Oscuro.
 - **Entregable:** Demo funcional de `reliquia-ui` corriendo en 640×480 y 1920×1080 en < 4 MB de RAM y < 20 ms de arranque.
+  - *Estado (7 dic 2026):* demo `reliquia ui-demo` funcionando en X11 y sin servidor X (`--screenshot`, `--qa`); QA sin desbordes en 640×480 → 1920×1080, ambos temas. Memoria anónima propia **~2 MB** (cumple); PSS total ~7,5 MB porque incluye el código del binario (compartido entre applets). Arranque al primer cuadro **19–29 ms** en Xephyr: falta bajarlo de forma estable a < 20 ms y medirlo en QEMU (ver README, «Pendiente para cerrar Fase 2»).
 
 ### Fase 3: Gestor de Ventanas `ReliquiaWM` (Semanas 12–17)
 - [ ] Núcleo X11/XCB en Rust: gestión de ventanas, foco, workspaces, cumplimiento ICCCM/EWMH y *window snapping*.
