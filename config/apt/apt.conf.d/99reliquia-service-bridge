@@ -1,0 +1,2 @@
+# Ejecuta automáticamente el traductor systemd (.service) -> runit tras cada operación de APT/dpkg.
+DPkg::Post-Invoke { "if [ -x /usr/bin/reliquia-service-bridge ]; then /usr/bin/reliquia-service-bridge sync --quiet-unchanged || true; fi"; };

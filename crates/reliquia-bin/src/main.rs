@@ -14,6 +14,8 @@ use std::process::ExitCode;
 
 use reliquia_core::meminfo::MemInfo;
 use reliquia_core::system::SystemSnapshot;
+use reliquia_dbus::network::{DeviceType, NetworkManagerClient};
+use reliquia_dbus::{probe_system_bus, system_connection};
 
 const APPLETS: &[&str] = &[
     "reliquia-session",
@@ -53,6 +55,8 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Some("sysinfo") => exit_code(run_sysinfo()),
+        Some("dbus") => exit_code(run_dbus_cmd(&rest[1..])),
+        Some("net") => exit_code(run_net_cmd(&rest[1..])),
         Some(subcmd) => {
             if let Some(code) = dispatch_applet(subcmd, &rest[1..]) {
                 exit_code(code)
@@ -99,6 +103,147 @@ fn run_sysinfo() -> i32 {
     }
 }
 
+fn run_dbus_cmd(args: &[String]) -> i32 {
+    match args.first().map(String::as_str) {
+        None | Some("probe") => match probe_system_bus() {
+            Ok(p) => {
+                println!("dbus_system={}", bool_int(p.dbus_system));
+                println!("elogind_active={}", bool_int(p.elogind_active));
+                if let Some(pow) = &p.elogind_power {
+                    println!("elogind_can_power_off={}", pow.can_power_off);
+                    println!("elogind_can_reboot={}", pow.can_reboot);
+                    println!("elogind_can_suspend={}", pow.can_suspend);
+                }
+                println!("polkit_active={}", bool_int(p.polkit_active));
+                if let Some(pk) = &p.polkit_info {
+                    println!("polkit_backend={} {}", pk.backend_name, pk.backend_version);
+                }
+                println!("network_manager_active={}", bool_int(p.network_manager_active));
+                if let Some(net) = &p.network_summary {
+                    println!("nm_version={}", net.version);
+                    println!("nm_state={}", net.state);
+                    println!("nm_connectivity={}", net.connectivity.as_str());
+                    println!("nm_devices={}", net.device_count);
+                }
+                println!("iwd_active={}", bool_int(p.iwd_active));
+                println!("bluez_active={}", bool_int(p.bluez_active));
+                0
+            }
+            Err(err) => {
+                eprintln!("reliquia dbus probe: error conectando al system bus: {err}");
+                1
+            }
+        },
+        Some("--help") | Some("-h") => {
+            println!("Uso: reliquia dbus probe");
+            0
+        }
+        Some(other) => {
+            eprintln!("reliquia dbus: subcomando desconocido '{other}'");
+            2
+        }
+    }
+}
+
+fn run_net_cmd(args: &[String]) -> i32 {
+    let sub = args.first().map(String::as_str).unwrap_or("status");
+    if sub == "--help" || sub == "-h" {
+        println!("Uso: reliquia net [status|devices|wifi]");
+        return 0;
+    }
+
+    let conn = match system_connection() {
+        Ok(c) => c,
+        Err(err) => {
+            eprintln!("reliquia net: error conectando al bus D-Bus del sistema: {err}");
+            return 1;
+        }
+    };
+    let nm = NetworkManagerClient::new(&conn);
+
+    match sub {
+        "status" => match nm.summary() {
+            Ok(s) => {
+                println!("nm_version={}", s.version);
+                println!("nm_state={}", s.state);
+                println!("nm_connectivity={}", s.connectivity.as_str());
+                println!("wireless_enabled={}", s.wireless_enabled);
+                println!("iwd_active={}", s.iwd_active);
+                println!("device_count={}", s.device_count);
+                0
+            }
+            Err(err) => {
+                eprintln!("reliquia net status: {err}");
+                1
+            }
+        },
+        "devices" => match nm.devices() {
+            Ok(devs) => {
+                for d in devs {
+                    println!(
+                        "{}\ttype={}\tmanaged={}\tstate={}\tdriver={}",
+                        d.interface,
+                        d.device_type.as_str(),
+                        d.managed,
+                        d.state,
+                        d.driver
+                    );
+                }
+                0
+            }
+            Err(err) => {
+                eprintln!("reliquia net devices: {err}");
+                1
+            }
+        },
+        "wifi" => match nm.devices() {
+            Ok(devs) => {
+                let wifi_devs: Vec<_> = devs
+                    .into_iter()
+                    .filter(|d| d.device_type == DeviceType::Wifi)
+                    .collect();
+                if wifi_devs.is_empty() {
+                    println!("no_wifi_devices=1");
+                    return 0;
+                }
+                for dev in wifi_devs {
+                    let _ = nm.request_wifi_scan(&dev.object_path);
+                    match nm.wifi_access_points(&dev.object_path) {
+                        Ok(aps) => {
+                            for ap in aps {
+                                println!(
+                                    "{}\t{}%\t{}MHz\t{}\t{}",
+                                    dev.interface,
+                                    ap.strength,
+                                    ap.frequency_mhz,
+                                    ap.security.as_str(),
+                                    ap.ssid
+                                );
+                            }
+                        }
+                        Err(err) => {
+                            eprintln!("reliquia net wifi ({}): {err}", dev.interface);
+                        }
+                    }
+                }
+                0
+            }
+            Err(err) => {
+                eprintln!("reliquia net wifi: {err}");
+                1
+            }
+        },
+        other => {
+            eprintln!("reliquia net: subcomando desconocido '{other}' (usa status|devices|wifi)");
+            2
+        }
+    }
+}
+
+fn bool_int(v: bool) -> u8 {
+    if v { 1 } else { 0 }
+}
+
 fn print_usage() {
     println!("Reliquia OS multi-call binary v{}", env!("CARGO_PKG_VERSION"));
     println!();
@@ -108,6 +253,8 @@ fn print_usage() {
     println!();
     println!("Subcomandos integrados:");
     println!("  sysinfo                   Muestra kernel, PID 1 y memoria desde /proc");
+    println!("  dbus probe                Verifica servicios del sistema vía D-Bus (zbus)");
+    println!("  net [status|devices|wifi] Consulta NetworkManager + iwd vía D-Bus");
     println!("  --list                    Lista los applets soportados (para symlinks)");
     println!("  --version                 Muestra la versión");
     println!();

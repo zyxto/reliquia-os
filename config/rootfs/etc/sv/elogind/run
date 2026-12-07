@@ -1,0 +1,24 @@
+#!/bin/sh
+# Servicio runit para elogind (API org.freedesktop.login1 sin systemd).
+set -eu
+exec 2>&1
+
+# Esperar a que el socket del bus del sistema exista
+i=0
+while [ ! -S /run/dbus/system_bus_socket ] && [ "$i" -lt 50 ]; do
+    sleep 0.1
+    i=$((i + 1))
+done
+
+mkdir -p /run/elogind /run/user
+
+if [ -x /usr/libexec/elogind ]; then
+    exec /usr/libexec/elogind
+elif [ -x /lib/elogind/elogind ]; then
+    exec /lib/elogind/elogind
+elif [ -x /usr/lib/elogind/elogind ]; then
+    exec /usr/lib/elogind/elogind
+else
+    echo "[elogind] ERROR: binario elogind no encontrado" >&2
+    exit 1
+fi

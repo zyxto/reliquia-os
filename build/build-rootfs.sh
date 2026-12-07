@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Genera un rootfs reproducible de Debian Stable + runit + kernel Linux LTS único usando mmdebstrap.
-# Fase 0 de Reliquia OS (plan.md).
+# Soporta RELIQUIA_PROFILE=fase0 (TTY mínimo) y RELIQUIA_PROFILE=fase1 (Core completo sin systemd + audio + red).
 
 set -euo pipefail
 
@@ -14,6 +14,7 @@ require_cmd tar "tar"
 
 mkdir -p "$OUT_DIR" "$CACHE_DIR"
 
+log "Perfil seleccionado: $RELIQUIA_PROFILE"
 log "Compilando binario multi-call 'reliquia' en modo release..."
 if [[ -n "$CARGO_TARGET" ]]; then
     cargo build --release --manifest-path "$REPO_ROOT/Cargo.toml" --bin reliquia --target "$CARGO_TARGET"
@@ -36,12 +37,39 @@ trap cleanup EXIT
 mkdir -p "$STAGE_DIR/etc/apt/apt.conf.d" "$STAGE_DIR/etc/apt/preferences.d" "$STAGE_DIR/usr/bin"
 cp "$REPO_ROOT/config/apt/apt.conf.d/99reliquia-no-recommends" "$STAGE_DIR/etc/apt/apt.conf.d/"
 cp "$REPO_ROOT/config/apt/preferences.d/99reliquia-no-systemd" "$STAGE_DIR/etc/apt/preferences.d/"
-cp -a "$REPO_ROOT/config/rootfs/." "$STAGE_DIR/"
+
+if [[ "$RELIQUIA_PROFILE" == "fase1" ]]; then
+    cp "$REPO_ROOT/config/apt/apt.conf.d/99reliquia-service-bridge" "$STAGE_DIR/etc/apt/apt.conf.d/"
+    cp "$REPO_ROOT/config/apt/preferences.d/99reliquia-no-wpasupplicant" "$STAGE_DIR/etc/apt/preferences.d/"
+    cp -a "$REPO_ROOT/config/rootfs/." "$STAGE_DIR/"
+else
+    # En fase0 copiamos solo el overlay mínimo TTY
+    mkdir -p "$STAGE_DIR/etc/profile.d" "$STAGE_DIR/etc/udev" "$STAGE_DIR/etc/sv" "$STAGE_DIR/usr/local/bin"
+    cp "$REPO_ROOT/config/rootfs/etc/fstab" "$STAGE_DIR/etc/"
+    cp "$REPO_ROOT/config/rootfs/etc/hostname" "$STAGE_DIR/etc/"
+    cp "$REPO_ROOT/config/rootfs/etc/hosts" "$STAGE_DIR/etc/"
+    cp "$REPO_ROOT/config/rootfs/etc/profile.d/reliquia.sh" "$STAGE_DIR/etc/profile.d/"
+    cp "$REPO_ROOT/config/rootfs/etc/udev/udev.conf" "$STAGE_DIR/etc/udev/"
+    cp -a "$REPO_ROOT/config/rootfs/etc/sv/getty-ttyS0" "$STAGE_DIR/etc/sv/"
+    cp -a "$REPO_ROOT/config/rootfs/etc/sv/reliquia-qa-report" "$STAGE_DIR/etc/sv/"
+    cp "$REPO_ROOT/config/rootfs/usr/local/bin/reliquia-ram-report" "$STAGE_DIR/usr/local/bin/"
+fi
+
 chmod 0755 \
     "$STAGE_DIR/usr/local/bin/reliquia-ram-report" \
     "$STAGE_DIR/etc/sv/getty-ttyS0/run" \
     "$STAGE_DIR/etc/sv/getty-ttyS0/finish" \
     "$STAGE_DIR/etc/sv/reliquia-qa-report/run"
+
+if [[ "$RELIQUIA_PROFILE" == "fase1" ]]; then
+    chmod 0755 \
+        "$STAGE_DIR/usr/local/bin/reliquia-fase1-qa" \
+        "$STAGE_DIR/etc/sv/reliquia-zram/run" \
+        "$STAGE_DIR/etc/sv/dbus/run" \
+        "$STAGE_DIR/etc/sv/elogind/run" \
+        "$STAGE_DIR/etc/sv/iwd/run" \
+        "$STAGE_DIR/etc/sv/network-manager/run"
+fi
 
 install -m 0755 "$RELIQUIA_BIN" "$STAGE_DIR/usr/bin/reliquia"
 for applet in reliquia-session reliquia-wm reliquia-control-center reliquia-installer reliquia-service-bridge; do
@@ -50,11 +78,7 @@ done
 
 tar --owner=0 --group=0 -cf "$STAGE_TAR" -C "$STAGE_DIR" .
 
-# Paquetes mínimos de Fase 0:
-# - runit-init + runit + runit-services + getty-run: PID 1 sin systemd y TTYs en runit
-# - linux-image-amd64 + initramfs-tools + zstd: único kernel LTS moderno con initramfs zstd
-# - udev + kmod + e2fsprogs + util-linux + login + passwd: base booteable limpia
-# - procps + smem: auditoría exacta de RAM (free/ps/smem)
+# Paquetes base (Fase 0)
 PACKAGES=(
     runit-init
     runit
@@ -75,6 +99,32 @@ PACKAGES=(
     linux-image-amd64
 )
 
+# Paquetes adicionales del Core sin systemd + Plug & Play (Fase 1)
+if [[ "$RELIQUIA_PROFILE" == "fase1" ]]; then
+    PACKAGES+=(
+        apt
+        ca-certificates
+        dbus
+        dbus-daemon
+        elogind
+        libpam-elogind
+        polkitd
+        libpolkit-agent-1-0
+        libpolkit-gobject-1-0
+        pipewire
+        pipewire-bin
+        pipewire-pulse
+        pipewire-alsa
+        wireplumber
+        libspa-0.2-bluetooth
+        alsa-utils
+        network-manager
+        iwd
+        iproute2
+        rfkill
+    )
+fi
+
 INCLUDE_CSV="$(IFS=,; echo "${PACKAGES[*]}")"
 
 KEYRING_ARGS=()
@@ -82,49 +132,105 @@ if [[ -r /usr/share/keyrings/debian-archive-keyring.gpg ]]; then
     KEYRING_ARGS+=(--keyring=/usr/share/keyrings/debian-archive-keyring.gpg)
 fi
 
-log "Construyendo rootfs Debian '$DEBIAN_SUITE' ($ARCH) con mmdebstrap (modo: $MMDEBSTRAP_MODE)..."
+log "Construyendo rootfs Debian '$DEBIAN_SUITE' ($ARCH) perfil '$RELIQUIA_PROFILE' con mmdebstrap (modo: $MMDEBSTRAP_MODE)..."
 
-CONFIGURE_HOOK=$(cat <<'EOF'
+CONFIGURE_HOOK=$(cat <<EOF
 set -eu
-ROOT="$1"
+ROOT="\$1"
+PROFILE="$RELIQUIA_PROFILE"
+SUITE="$DEBIAN_SUITE"
+MIRROR="$DEBIAN_MIRROR"
 
-# 1. Configurar runit: habilitar tty1, ttyS0 y servicio QA condicional (solo activo con reliquia.qa=1)
-mkdir -p "$ROOT/etc/runit/runsvdir/default"
-ln -sfn /etc/sv/getty-ttyS0 "$ROOT/etc/runit/runsvdir/default/getty-ttyS0"
-ln -sfn /etc/sv/reliquia-qa-report "$ROOT/etc/runit/runsvdir/default/reliquia-qa-report"
+# 1. Configurar runit: habilitar tty1, ttyS0 y servicio QA condicional
+mkdir -p "\$ROOT/etc/runit/runsvdir/default"
+ln -sfn /etc/sv/getty-ttyS0 "\$ROOT/etc/runit/runsvdir/default/getty-ttyS0"
+ln -sfn /etc/sv/reliquia-qa-report "\$ROOT/etc/runit/runsvdir/default/reliquia-qa-report"
 # Mantener solo tty1 para ahorrar RAM (desactivar tty2..6 si getty-run los habilitó)
 for n in 2 3 4 5 6; do
-    rm -f "$ROOT/etc/runit/runsvdir/default/getty-tty${n}"
+    rm -f "\$ROOT/etc/runit/runsvdir/default/getty-tty\${n}"
 done
 
-# 2. Configurar initramfs con compresión zstd y regenerar
-if [ -f "$ROOT/etc/initramfs-tools/initramfs.conf" ]; then
-    sed -i 's/^COMPRESS=.*/COMPRESS=zstd/' "$ROOT/etc/initramfs-tools/initramfs.conf"
-    chroot "$ROOT" update-initramfs -u -k all
+if [ "\$PROFILE" = "fase1" ]; then
+    # Evitar duplicados si runit-services habilitó servicios auxiliares
+    rm -f "\$ROOT/etc/runit/runsvdir/default/dbus.dep-fixer"
+
+    # Habilitar servicios core de Fase 1 (nombre canónico 'network-manager' para evitar duplicado con runit-services)
+    ln -sfn /etc/sv/reliquia-zram "\$ROOT/etc/runit/runsvdir/default/reliquia-zram"
+    ln -sfn /etc/sv/dbus "\$ROOT/etc/runit/runsvdir/default/dbus"
+    ln -sfn /etc/sv/elogind "\$ROOT/etc/runit/runsvdir/default/elogind"
+    ln -sfn /etc/sv/iwd "\$ROOT/etc/runit/runsvdir/default/iwd"
+    ln -sfn /etc/sv/network-manager "\$ROOT/etc/runit/runsvdir/default/network-manager"
+
+    # Crear usuario estándar 'reliquia' (UID 1000) con grupos de audio/red/dispositivos
+    for grp in audio video netdev plugdev; do
+        chroot "\$ROOT" getent group "\$grp" >/dev/null 2>&1 || chroot "\$ROOT" groupadd -r "\$grp"
+    done
+    if ! chroot "\$ROOT" id -u reliquia >/dev/null 2>&1; then
+        chroot "\$ROOT" useradd -m -u 1000 -s /bin/sh -G audio,video,netdev,plugdev reliquia
+    fi
+    echo 'reliquia:reliquia' | chroot "\$ROOT" chpasswd
+
+    # Configurar APT sources.list para pruebas de compatibilidad Debian en la VM
+    cat > "\$ROOT/etc/apt/sources.list" <<SOURCES
+deb \$MIRROR \$SUITE main non-free-firmware
+SOURCES
 fi
 
-# 3. Contraseña root de desarrollo para Fase 0 ('reliquia')
-echo 'root:reliquia' | chroot "$ROOT" chpasswd
+# 2. Configurar initramfs con compresión zstd y regenerar
+if [ -f "\$ROOT/etc/initramfs-tools/initramfs.conf" ]; then
+    sed -i 's/^COMPRESS=.*/COMPRESS=zstd/' "\$ROOT/etc/initramfs-tools/initramfs.conf"
+    chroot "\$ROOT" update-initramfs -u -k all
+fi
 
-# 4. Verificar que systemd/systemd-sysv NO estén instalados y preparar symlinks de kernel/initrd
-for forbidden in systemd systemd-sysv; do
-    if chroot "$ROOT" dpkg-query -W -f='${Status}\n' "$forbidden" 2>/dev/null | grep -q 'install ok installed'; then
-        echo "ERROR: $forbidden está instalado en el rootfs!" >&2
+# 3. Contraseña root de desarrollo ('reliquia')
+echo 'root:reliquia' | chroot "\$ROOT" chpasswd
+
+# 4. Verificar que los paquetes prohibidos NO estén instalados
+FORBIDDEN="systemd systemd-sysv pulseaudio"
+if [ "\$PROFILE" = "fase1" ]; then
+    FORBIDDEN="\$FORBIDDEN wpasupplicant"
+fi
+for forbidden in \$FORBIDDEN; do
+    if chroot "\$ROOT" dpkg-query -W -f='\${Status}\n' "\$forbidden" 2>/dev/null | grep -q 'install ok installed'; then
+        echo "ERROR: \$forbidden está instalado en el rootfs!" >&2
         exit 1
     fi
 done
 
-KERNEL_FILE="$(ls -1 "$ROOT"/boot/vmlinuz-* | head -n 1)"
-INITRD_FILE="$(ls -1 "$ROOT"/boot/initrd.img-* | head -n 1)"
-ln -sf "/boot/$(basename "$KERNEL_FILE")" "$ROOT/tmp/.reliquia-vmlinuz"
-ln -sf "/boot/$(basename "$INITRD_FILE")" "$ROOT/tmp/.reliquia-initrd.img"
+KERNEL_FILE="\$(ls -1 "\$ROOT"/boot/vmlinuz-* | head -n 1)"
+INITRD_FILE="\$(ls -1 "\$ROOT"/boot/initrd.img-* | head -n 1)"
+ln -sf "/boot/\$(basename "\$KERNEL_FILE")" "\$ROOT/tmp/.reliquia-vmlinuz"
+ln -sf "/boot/\$(basename "\$INITRD_FILE")" "\$ROOT/tmp/.reliquia-initrd.img"
 
 # 5. Limpiar cachés APT temporales para minimizar imagen
-rm -rf "$ROOT"/var/lib/apt/lists/* "$ROOT"/var/cache/apt/archives/*.deb
+rm -rf "\$ROOT"/var/lib/apt/lists/* "\$ROOT"/var/cache/apt/archives/*.deb
 EOF
 )
 
 CLEANUP_HOOK='rm -f "$1/tmp/.reliquia-vmlinuz" "$1/tmp/.reliquia-initrd.img"'
+
+# Inyectar preferences antes de resolver dependencias (especialmente 99reliquia-no-systemd y no-wpasupplicant)
+SETUP_PREFS_HOOK=$(cat <<EOF
+set -eu
+mkdir -p "\$1/etc/apt/preferences.d"
+cat > "\$1/etc/apt/preferences.d/99reliquia-no-systemd" <<'PREF'
+Package: systemd
+Pin: release *
+Pin-Priority: -1
+
+Package: systemd-sysv
+Pin: release *
+Pin-Priority: -1
+PREF
+if [ "$RELIQUIA_PROFILE" = "fase1" ]; then
+cat > "\$1/etc/apt/preferences.d/99reliquia-no-wpasupplicant" <<'PREF'
+Package: wpasupplicant
+Pin: release *
+Pin-Priority: -1
+PREF
+fi
+EOF
+)
 
 mmdebstrap \
     --mode="$MMDEBSTRAP_MODE" \
@@ -139,6 +245,7 @@ mmdebstrap \
     --dpkgopt='path-exclude=/usr/share/info/*' \
     --include="$INCLUDE_CSV" \
     "${KEYRING_ARGS[@]}" \
+    --setup-hook="$SETUP_PREFS_HOOK" \
     --customize-hook="tar-in $STAGE_TAR /" \
     --customize-hook="$CONFIGURE_HOOK" \
     --customize-hook="download /tmp/.reliquia-vmlinuz $KERNEL_PATH" \

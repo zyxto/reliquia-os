@@ -1,0 +1,21 @@
+#!/bin/sh
+# Servicio runit para iwd (backend Wi-Fi liviano de Intel para NetworkManager).
+set -eu
+exec 2>&1
+
+i=0
+while [ ! -S /run/dbus/system_bus_socket ] && [ "$i" -lt 50 ]; do
+    sleep 0.1
+    i=$((i + 1))
+done
+
+mkdir -p /var/lib/iwd
+
+if [ -x /usr/libexec/iwd ]; then
+    exec /usr/libexec/iwd
+elif [ -x /usr/lib/iwd/iwd ]; then
+    exec /usr/lib/iwd/iwd
+else
+    echo "[iwd] ERROR: binario iwd no encontrado" >&2
+    exit 1
+fi

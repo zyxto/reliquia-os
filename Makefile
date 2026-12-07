@@ -1,4 +1,4 @@
-.PHONY: rust-test rust-build rootfs image test-qemu run-tty fase0 clean
+.PHONY: rust-test rust-build rootfs image test-qemu test-fase1 test-fase1-core test-fase1-audio test-fase1-apt run-tty fase0 fase1 clean
 
 rust-test:
 	cargo test --workspace
@@ -15,10 +15,30 @@ image:
 test-qemu:
 	python3 ./tests/qemu-fase0.py
 
+test-fase1-core:
+	python3 ./tests/qemu-fase1.py --suite core
+
+test-fase1-audio:
+	python3 ./tests/qemu-fase1.py --suite audio
+
+test-fase1-apt:
+	python3 ./tests/qemu-fase1.py --suite apt
+
+test-fase1:
+	python3 ./tests/qemu-fase1.py --suite all
+
 run-tty:
 	./tests/run-qemu-interactive.sh
 
-fase0: rust-test rootfs image test-qemu
+fase0: rust-test
+	RELIQUIA_PROFILE=fase0 ./build/build-rootfs.sh
+	RELIQUIA_PROFILE=fase0 ./build/build-image.sh
+	python3 ./tests/qemu-fase0.py
+
+fase1: rust-test
+	RELIQUIA_PROFILE=fase1 ./build/build-rootfs.sh
+	RELIQUIA_PROFILE=fase1 ./build/build-image.sh
+	python3 ./tests/qemu-fase1.py --suite all
 
 clean:
 	rm -rf out/

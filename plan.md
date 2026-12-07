@@ -262,11 +262,11 @@ Cada compilación se valida automáticamente contra 3 perfiles virtuales:
 - **Entregable:** Imagen booteable en TTY con `runit`, `< 70 MB` RAM.
 
 ### Fase 1: Sistema Base "Core" sin systemd + Plug & Play (Semanas 3–6)
-- [ ] Integrar `elogind`, `polkitd`, `dbus`, `systemd-standalone-tmpfiles`, `systemd-standalone-sysusers` y `zram`.
-- [ ] Desarrollar `reliquia-session` en Rust (supervisión de sesión sin systemd: D-Bus + PipeWire + WirePlumber + WM).
-- [ ] Configurar **PipeWire + WirePlumber** y validar *hotplug* automático (jack/USB/Bluetooth) sin reiniciar apps.
-- [ ] Configurar **NetworkManager + iwd** y construir el cliente `reliquia-dbus` (`zbus`).
-- [ ] Implementar `reliquia-service-bridge` en Rust (hook APT `.service` → `runit`).
+- [x] Integrar `elogind`, `polkitd`, `dbus`, `systemd-standalone-tmpfiles`, `systemd-standalone-sysusers` y `zram`.
+- [x] Desarrollar `reliquia-session` en Rust (supervisión de sesión sin systemd: D-Bus + PipeWire + WirePlumber + WM).
+- [x] Configurar **PipeWire + WirePlumber** y validar *hotplug* automático (jack/USB/Bluetooth) sin reiniciar apps.
+- [x] Configurar **NetworkManager + iwd** y construir el cliente `reliquia-dbus` (`zbus`).
+- [x] Implementar `reliquia-service-bridge` en Rust (hook APT `.service` → `runit`).
 - **Entregable:** Base Debian sin systemd completa, con audio/red automáticos y pruebas de compatibilidad APT pasando.
 
 ### Fase 2: Motor Visual `reliquia-ui` (Semanas 7–11)

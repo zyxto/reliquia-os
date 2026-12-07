@@ -1,0 +1,15 @@
+#!/bin/sh
+# Servicio runit para NetworkManager (usando backend iwd, sin wpa_supplicant).
+# Nombre canónico 'network-manager' compatible con runit-services de Debian (evita duplicados).
+set -eu
+exec 2>&1
+
+i=0
+while [ ! -S /run/dbus/system_bus_socket ] && [ "$i" -lt 50 ]; do
+    sleep 0.1
+    i=$((i + 1))
+done
+
+mkdir -p /run/NetworkManager /var/lib/NetworkManager
+
+exec /usr/sbin/NetworkManager --no-daemon

@@ -21,9 +21,15 @@ Para el diseño detallado, presupuesto de RAM y hoja de ruta por fases, consult�
 ## Estado actual
 
 - **Fase 0 — Completada y verificada en QEMU:**
-  - Workspace Rust unificado con binario *multi-call* `reliquia` (`~316 KB` en release).
-  - Pipeline reproducible y **100% rootless** de Debian 13 (`trixie`) + `runit` + kernel Linux `6.12` LTS único.
-  - Benchmark automatizado en QEMU (512 MiB RAM, 1 vCPU): **~54.7 MiB** de RAM usada en reposo (`< 70 MiB`), PID 1 `runit`, `0` paquetes de `systemd` instalados.
+  - Workspace Rust unificado con binario *multi-call* `reliquia` y pipeline reproducible **100% rootless** de Debian 13 (`trixie`) + `runit` + kernel Linux `6.12` LTS único.
+  - Benchmark TTY mínimo en QEMU (512 MiB RAM, 1 vCPU): **~54.7 MiB** de RAM usada en reposo (`< 70 MiB`), PID 1 `runit`, `0` paquetes de `systemd`.
+- **Fase 1 — Completada y verificada en QEMU (24/24 gates PASS):**
+  - **Base sin `systemd` + `zram`:** `runit` + `udev` (`children_max=2`) + `dbus` + `elogind` + `polkitd` + `systemd-standalone-{sysusers,tmpfiles}` + `zram` (`zstd`, 50% RAM).
+  - **Supervisor de sesión en Rust (`reliquia-session`):** arranque determinista (`dbus-daemon --session` → `pipewire` → `pipewire-pulse` → `wireplumber` → WM) sobre `pidfd` + `signalfd` + `poll` (**0% CPU en reposo**), con auto-recuperación real de `pipewire` tras `SIGKILL` en **~22 ms** (`< 100 ms`).
+  - **Audio Plug & Play (PipeWire + WirePlumber):** probado con **hotplug USB real en QEMU vía QMP** (`intel-hda` ↔ `usb-audio`), migrando automáticamente el *default sink* sin reiniciar el reproductor ALSA.
+  - **Red + D-Bus en Rust (`reliquia-dbus` sobre `zbus` sin `tokio`):** `NetworkManager` + `iwd` (sin `wpasupplicant`), clientes nativos para NetworkManager, `elogind`, `Polkit` y `BlueZ` (`reliquia dbus probe`, `reliquia net status|devices|wifi`).
+  - **Compatibilidad Debian (`reliquia-service-bridge`):** traductor `.service` → `runit` disparado por `DPkg::Post-Invoke`, validado instalando `openssh-server`, `rsync` y `nginx` vía `apt-get` en QEMU sin arrastrar `systemd`.
+  - **Consumo real en QEMU (512 MiB RAM, 1 vCPU):** **~75.3 MiB** en frío (sistema base + red + D-Bus + elogind + polkitd) y **~85.2 MiB** con sesión PipeWire + WirePlumber activa (binario multi-call `reliquia`: **1.4 MB**).
 
 ---
 
@@ -55,11 +61,13 @@ sudo apt-get install -y \
 
 ## Cómo compilar y probar
 
-### Flujo completo de Fase 0 (tests Rust + rootfs + imagen ext4 + QA en QEMU)
+### Flujo completo de Fase 1 (tests Rust + rootfs + imagen ext4 + suites QEMU)
 
 ```bash
-make fase0
+make fase1
 ```
+
+También podés reproducir el perfil mínimo TTY de Fase 0 con `make fase0`.
 
 ### Comandos individuales
 
@@ -67,16 +75,20 @@ make fase0
 | :--- | :--- |
 | `make rust-test` | Ejecuta los tests unitarios de todo el workspace Rust. |
 | `make rust-build` | Compila el binario multi-call `target/release/reliquia`. |
-| `make rootfs` | Genera el rootfs Debian Stable + `runit` + kernel LTS en `out/` con `mmdebstrap`. |
-| `make image` | Empaqueta `out/reliquia-fase0-rootfs.tar` en la imagen ext4 `out/reliquia-fase0.img`. |
-| `make test-qemu` | Arranca la imagen en QEMU en modo QA y valida PID 1, ausencia de `systemd`, kernel único y RAM `< 70 MiB`. |
+| `make rootfs` | Genera el rootfs Debian Stable + `runit` + kernel LTS en `out/` (`RELIQUIA_PROFILE=fase1` por defecto). |
+| `make image` | Empaqueta el rootfs en una imagen ext4 booteable (`out/reliquia-fase1.img`). |
+| `make test-fase1-core` | Suite QEMU de Fase 1: `runit`, `zram`, `reliquia dbus probe`, `reliquia-session` (`< 100 ms`) y presupuesto RAM. |
+| `make test-fase1-audio` | Suite QEMU de audio: PipeWire + WirePlumber + hotplug USB real vía QMP sin reiniciar apps. |
+| `make test-fase1-apt` | Suite QEMU de compatibilidad Debian: `apt-get install` real + hook `reliquia-service-bridge`. |
+| `make test-fase1` | Ejecuta las 3 suites de Fase 1 (`core`, `audio`, `apt`). |
+| `make test-qemu` | Ejecuta la validación TTY mínima de Fase 0 (`< 70 MiB`). |
 | `make run-tty` | Arranca la imagen en QEMU con TTY interactiva por consola serie. |
 | `make clean` | Borra los artefactos generados en `out/`. |
 
 ### Acceso interactivo a la VM (`make run-tty`)
-- **Usuario:** `root`
-- **Contraseña (desarrollo Fase 0):** `reliquia`
-- **Comandos útiles dentro de la VM:** `reliquia sysinfo`, `reliquia-ram-report`, `sv status /etc/service/*`
+- **Usuarios de desarrollo:** `root` o `reliquia` (UID 1000, grupos `audio,video,netdev,plugdev`)
+- **Contraseña:** `reliquia`
+- **Comandos útiles dentro de la VM:** `reliquia sysinfo`, `reliquia dbus probe`, `reliquia net status`, `reliquia-service-bridge status`, `sv status /etc/service/*`
 - **Salir de QEMU:** `Ctrl-A` seguido de `X`
 
 ### Variables de entorno configurables
@@ -84,9 +96,10 @@ make fase0
 Podés personalizar el build sobrescribiendo variables definidas en [`build/common.sh`](./build/common.sh):
 
 ```bash
+RELIQUIA_PROFILE=fase1 \
 DEBIAN_SUITE=trixie \
 DEBIAN_MIRROR=http://deb.debian.org/debian \
-IMAGE_SIZE_MB=1024 \
+IMAGE_SIZE_MB=2048 \
 MMDEBSTRAP_MODE=unshare \
 make rootfs image
 ```
@@ -103,24 +116,24 @@ make rootfs image
 ├── crates/
 │   ├── reliquia-core/             # Config, paletas Claro/Oscuro, lecturas /proc y /sys
 │   ├── reliquia-ui/               # Motor visual nativo (Fase 2)
-│   ├── reliquia-dbus/             # Clientes D-Bus sobre zbus (Fase 1)
-│   ├── reliquia-audio/            # Integración PipeWire/WirePlumber (Fase 1)
-│   ├── reliquia-session/          # Supervisor de sesión sin systemd (Fase 1)
+│   ├── reliquia-dbus/             # Clientes D-Bus sobre zbus: NetworkManager, elogind, Polkit, BlueZ
+│   ├── reliquia-audio/            # Integración PipeWire/WirePlumber (mezclador Fase 3/4)
+│   ├── reliquia-session/          # Supervisor de sesión sin systemd (pidfd/poll, < 100 ms respawn)
 │   ├── reliquia-wm/               # Gestor de ventanas ReliquiaWM (Fase 3)
 │   ├── reliquia-control-center/   # Centro de control responsive (Fase 4)
 │   ├── reliquia-installer/        # Instalador guiado de 5 pasos (Fase 5)
-│   ├── reliquia-service-bridge/   # Traductor .service -> runit (Fase 1)
+│   ├── reliquia-service-bridge/   # Traductor .service -> runit (hook DPkg::Post-Invoke)
 │   └── reliquia-bin/              # Binario multi-call único (`reliquia`)
 ├── build/                         # Scripts reproducibles (`build-rootfs.sh`, `build-image.sh`)
-├── config/                        # Overlays rootfs (/etc, APT no-recommends/no-systemd, runit)
+├── config/                        # Overlays rootfs (/etc, APT, runit, PipeWire/WirePlumber, NM+iwd)
 ├── assets/                        # Recursos gráficos (SVGs, fuentes, temas)
-└── tests/                         # Suite QEMU automatizada (`qemu-fase0.py`)
+└── tests/                         # Suites QEMU automatizadas (`qemu-fase0.py`, `qemu-fase1.py`)
 ```
 
 ---
 
 ## Reportes y Quality Gates
 
-Al ejecutar `make test-qemu` (o `python3 ./tests/qemu-fase0.py`), se generan automáticamente:
-- `out/reports/fase0-report.json`: métricas estructuradas de RAM (`free`, `reliquia sysinfo`, `smem`) y resultado de cada gate.
-- `out/reports/fase0-boot.log`: salida completa de arranque y apagado de la consola serie (`ttyS0`).
+Al ejecutar las suites de QEMU se generan automáticamente reportes JSON y logs de consola serie en `out/reports/`:
+- `fase0-report.json` / `fase0-boot.log` (`make test-qemu`)
+- `fase1-{core,audio,apt,all}-report.json` y `fase1-{core,audio,apt}.log` (`make test-fase1`)

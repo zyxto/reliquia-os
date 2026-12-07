@@ -1,0 +1,12 @@
+#!/bin/sh
+# Servicio runit para el bus D-Bus del sistema (sin systemd).
+set -eu
+exec 2>&1
+
+mkdir -p /run/dbus
+if command -v dbus-uuidgen >/dev/null 2>&1; then
+    dbus-uuidgen --ensure=/etc/machine-id 2>/dev/null || dbus-uuidgen --ensure 2>/dev/null || true
+fi
+rm -f /run/dbus/pid
+
+exec /usr/bin/dbus-daemon --system --nofork --nopidfile

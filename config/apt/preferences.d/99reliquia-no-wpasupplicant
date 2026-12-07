@@ -1,0 +1,6 @@
+# Reliquia OS usa iwd como backend Wi-Fi exclusivo de NetworkManager (plan.md §2 y §4.5).
+# Bloqueamos wpasupplicant para evitar demonios redundantes y ahorrar RAM.
+
+Package: wpasupplicant
+Pin: release *
+Pin-Priority: -1

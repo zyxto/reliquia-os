@@ -1,0 +1,299 @@
+#!/bin/sh
+# Suite de verificación dentro de la VM QEMU para Fase 1 de Reliquia OS.
+set -eu
+
+MODE="${1:-fase1}"
+
+wait_for_dbus_stack() {
+    i=0
+    while [ "$i" -lt 80 ]; do
+        if [ -S /run/dbus/system_bus_socket ]; then
+            out="$(reliquia dbus probe 2>/dev/null || true)"
+            if echo "$out" | grep -q '^elogind_active=1$' \
+                && echo "$out" | grep -q '^network_manager_active=1$' \
+                && echo "$out" | grep -q '^iwd_active=1$'; then
+                return 0
+            fi
+        fi
+        sleep 0.25
+        i=$((i + 1))
+    done
+    return 0
+}
+
+prepare_reliquia_runtime_dir() {
+    uid="$(id -u reliquia)"
+    gid="$(id -g reliquia)"
+    rdir="/run/user/$uid"
+    mkdir -p "$rdir"
+    chown "$uid:$gid" "$rdir"
+    chmod 0700 "$rdir"
+    echo "$rdir"
+}
+
+run_mode_fase1() {
+    wait_for_dbus_stack
+    sleep 1
+
+    echo "=== RELIQUIA_FASE1_REPORT_BEGIN ==="
+
+    echo "--- RELIQUIA_SYSINFO ---"
+    reliquia sysinfo
+
+    echo "--- KERNEL_AND_INIT ---"
+    echo "uname=$(uname -r)"
+    echo "pid1_comm=$(ps -p 1 -o comm= | tr -d ' ')"
+    echo "systemd_installed=$(dpkg-query -W -f='${Status}\n' systemd 2>/dev/null | grep -c 'install ok installed' || true)"
+    echo "systemd_sysv_installed=$(dpkg-query -W -f='${Status}\n' systemd-sysv 2>/dev/null | grep -c 'install ok installed' || true)"
+    echo "wpasupplicant_installed=$(dpkg-query -W -f='${Status}\n' wpasupplicant 2>/dev/null | grep -c 'install ok installed' || true)"
+    echo "pulseaudio_installed=$(dpkg-query -W -f='${Status}\n' pulseaudio 2>/dev/null | grep -c 'install ok installed' || true)"
+    echo "kernel_count=$(ls -1 /boot/vmlinuz-* 2>/dev/null | wc -l | tr -d ' ')"
+
+    echo "--- ZRAM_STATUS ---"
+    if [ -r /sys/block/zram0/disksize ]; then
+        echo "zram_present=1"
+        echo "zram_disksize_bytes=$(cat /sys/block/zram0/disksize)"
+        echo "zram_comp_algorithm=$(cat /sys/block/zram0/comp_algorithm 2>/dev/null || true)"
+    else
+        echo "zram_present=0"
+    fi
+    echo "zram_swap_active=$(grep -c '^/dev/zram0 ' /proc/swaps 2>/dev/null || true)"
+    cat /proc/swaps 2>/dev/null || true
+
+    echo "--- FREE_BASE_KIB ---"
+    free -k
+
+    echo "--- DBUS_PROBE ---"
+    reliquia dbus probe 2>&1 || true
+
+    echo "--- NET_STATUS ---"
+    reliquia net status 2>&1 || true
+    reliquia net devices 2>&1 || true
+
+    echo "--- RUNIT_SERVICES ---"
+    if command -v sv >/dev/null 2>&1 && [ -d /etc/service ]; then
+        sv status /etc/service/* 2>/dev/null || true
+    fi
+
+    echo "--- SESSION_SUPERVISOR_TEST ---"
+    rdir="$(prepare_reliquia_runtime_dir)"
+    status_file="$rdir/reliquia-session.status"
+    rm -f "$status_file"
+
+    su -s /bin/sh reliquia -c "reliquia-session --runtime-dir '$rdir' --status-file '$status_file' --exec /bin/sh -c '
+        set -eu
+        sleep 1
+        echo session_dbus_addr=\$DBUS_SESSION_BUS_ADDRESS
+        echo session_pipewire_sock=\$( [ -S \"\$XDG_RUNTIME_DIR/pipewire-0\" ] && echo 1 || echo 0 )
+        echo session_pulse_sock=\$( [ -S \"\$XDG_RUNTIME_DIR/pulse/native\" ] && echo 1 || echo 0 )
+        wp_ok=0
+        if wpctl status >/dev/null 2>&1; then
+            wp_ok=1
+        fi
+        echo session_wpctl_ok=\$wp_ok
+
+        echo --- FREE_WITH_SESSION_KIB ---
+        free -k
+
+        # Probar recuperación automática (< 100 ms) al matar pipewire con SIGKILL
+        pw_pid1=\$(awk -F\"[ =]+\" \"/^service=pipewire / {print \\\$4}\" \"$status_file\")
+        echo pipewire_pid_before=\$pw_pid1
+        kill -9 \"\$pw_pid1\"
+
+        recovered=0
+        for _ in \$(seq 1 50); do
+            pw_pid2=\$(awk -F\"[ =]+\" \"/^service=pipewire / {print \\\$4}\" \"$status_file\" 2>/dev/null || echo 0)
+            restarts=\$(awk -F\"[ =]+\" \"/^service=pipewire / {print \\\$6}\" \"$status_file\" 2>/dev/null || echo 0)
+            ms=\$(awk -F\"[ =]+\" \"/^service=pipewire / {print \\\$8}\" \"$status_file\" 2>/dev/null || echo -)
+            if [ \"\$restarts\" = \"1\" ] && [ -n \"\$pw_pid2\" ] && [ \"\$pw_pid2\" != \"0\" ] && [ \"\$pw_pid2\" != \"\$pw_pid1\" ]; then
+                echo pipewire_pid_after=\$pw_pid2
+                echo pipewire_restarts=\$restarts
+                echo pipewire_recovery_ms=\$ms
+                recovered=1
+                break
+            fi
+            sleep 0.05
+        done
+        echo pipewire_recovered=\$recovered
+    '" 2>&1 || true
+
+    echo "--- SMEM_PROCESSES_KIB ---"
+    if command -v smem >/dev/null 2>&1; then
+        smem -a -t -k -c "pid user command pss rss uss" 2>&1 || true
+    fi
+
+    echo "=== RELIQUIA_FASE1_REPORT_END ==="
+}
+
+run_mode_audio_hotplug() {
+    wait_for_dbus_stack
+    rdir="$(prepare_reliquia_runtime_dir)"
+    status_file="$rdir/reliquia-session.status"
+
+    su -s /bin/sh reliquia -c "reliquia-session --runtime-dir '$rdir' --status-file '$status_file' --exec /bin/sh -c '
+        set -eu
+
+        get_default_sink_name() {
+            wpctl inspect @DEFAULT_AUDIO_SINK@ 2>/dev/null | awk -F\"\\\"\" \"/node.name =/ {print \\\$2; exit}\"
+        }
+
+        get_stream_target() {
+            pw-link -l 2>/dev/null | awk \"/aplay|ALSA/ {found=1} found && /->/ {print; exit}\"
+        }
+
+        # Esperar hasta 15s a que WirePlumber exponga el sink HDA inicial
+        sink_before=\"\"
+        for _ in \$(seq 1 60); do
+            s=\$(get_default_sink_name || true)
+            if [ -n \"\$s\" ] && echo \"\$s\" | grep -qv \"dummy\"; then
+                sink_before=\"\$s\"
+                break
+            fi
+            sleep 0.25
+        done
+
+        # Iniciar reproducción continua ALSA (pasa por pipewire-alsa -> PipeWire)
+        aplay -q -f S16_LE -r 48000 -c 2 -t raw /dev/zero >/dev/null 2>&1 &
+        player_pid=\$!
+        sleep 1
+
+        player_alive_initial=\$(kill -0 \"\$player_pid\" 2>/dev/null && echo 1 || echo 0)
+        links_before=\$(pw-link -l 2>/dev/null | tr \"\n\" \";\" || true)
+
+        # Señalar al runner QEMU para que conecte el DAC USB virtual en caliente vía QMP
+        echo \"=== RELIQUIA_AUDIO_HOTPLUG_WAIT_ADD ===\"
+
+        sink_after_add=\"\"
+        for _ in \$(seq 1 80); do
+            s=\$(get_default_sink_name || true)
+            if [ -n \"\$s\" ] && echo \"\$s\" | grep -qi \"usb\"; then
+                sink_after_add=\"\$s\"
+                break
+            fi
+            sleep 0.25
+        done
+        sleep 1
+        player_alive_after_add=\$(kill -0 \"\$player_pid\" 2>/dev/null && echo 1 || echo 0)
+        links_after_add=\$(pw-link -l 2>/dev/null | tr \"\n\" \";\" || true)
+        cards_after_add=\$(cat /proc/asound/cards 2>/dev/null | tr \"\n\" \";\" || true)
+        wpctl_after_add=\$(wpctl status 2>/dev/null | tr \"\n\" \";\" || true)
+
+        # Señalar al runner QEMU para que desconecte el DAC USB virtual vía QMP
+        echo \"=== RELIQUIA_AUDIO_HOTPLUG_WAIT_DEL ===\"
+
+        sink_after_del=\"\"
+        for _ in \$(seq 1 80); do
+            s=\$(get_default_sink_name || true)
+            if [ -n \"\$s\" ] && [ \"\$s\" = \"\$sink_before\" ]; then
+                sink_after_del=\"\$s\"
+                break
+            fi
+            sleep 0.25
+        done
+        sleep 1
+        player_alive_after_del=\$(kill -0 \"\$player_pid\" 2>/dev/null && echo 1 || echo 0)
+        links_after_del=\$(pw-link -l 2>/dev/null | tr \"\n\" \";\" || true)
+
+        kill \"\$player_pid\" 2>/dev/null || true
+        wait \"\$player_pid\" 2>/dev/null || true
+
+        echo \"=== RELIQUIA_AUDIO_REPORT_BEGIN ===\"
+        echo \"player_pid=\$player_pid\"
+        echo \"sink_before=\$sink_before\"
+        echo \"sink_after_add=\$sink_after_add\"
+        echo \"sink_after_del=\$sink_after_del\"
+        echo \"player_alive_initial=\$player_alive_initial\"
+        echo \"player_alive_after_add=\$player_alive_after_add\"
+        echo \"player_alive_after_del=\$player_alive_after_del\"
+        echo \"links_before=\$links_before\"
+        echo \"links_after_add=\$links_after_add\"
+        echo \"links_after_del=\$links_after_del\"
+        echo \"cards_after_add=\$cards_after_add\"
+        echo \"wpctl_after_add=\$wpctl_after_add\"
+        echo \"=== RELIQUIA_AUDIO_REPORT_END ===\"
+    '" 2>&1 || true
+}
+
+run_mode_apt_compat() {
+    wait_for_dbus_stack
+
+    # Esperar a que NetworkManager levante la interfaz virtio-net con DHCP
+    net_ready=0
+    for _ in $(seq 1 60); do
+        if ip -4 route show default 2>/dev/null | grep -q '^default '; then
+            net_ready=1
+            break
+        fi
+        sleep 0.5
+    done
+
+    echo "=== RELIQUIA_APT_REPORT_BEGIN ==="
+    echo "--- NET_BEFORE_APT ---"
+    echo "default_route_ready=$net_ready"
+    reliquia net status 2>&1 || true
+    reliquia net devices 2>&1 || true
+
+    echo "--- APT_INSTALL_OUTPUT ---"
+    export DEBIAN_FRONTEND=noninteractive
+    apt_ok=0
+    if apt-get update -qq && apt-get install -y --no-install-recommends openssh-server rsync nginx; then
+        apt_ok=1
+    fi
+
+    # Dar tiempo a runsvdir (escanea cada 5s) para arrancar los servicios nuevos habilitados
+    sleep 7
+
+    echo "--- APT_COMPAT_CHECKS ---"
+    echo "apt_install_ok=$apt_ok"
+    echo "systemd_installed=$(dpkg-query -W -f='${Status}\n' systemd 2>/dev/null | grep -c 'install ok installed' || true)"
+    echo "systemd_sysv_installed=$(dpkg-query -W -f='${Status}\n' systemd-sysv 2>/dev/null | grep -c 'install ok installed' || true)"
+    echo "openssh_installed=$(dpkg-query -W -f='${Status}\n' openssh-server 2>/dev/null | grep -c 'install ok installed' || true)"
+    echo "rsync_installed=$(dpkg-query -W -f='${Status}\n' rsync 2>/dev/null | grep -c 'install ok installed' || true)"
+    echo "nginx_installed=$(dpkg-query -W -f='${Status}\n' nginx 2>/dev/null | grep -c 'install ok installed' || true)"
+
+    echo "--- BRIDGE_STATUS ---"
+    reliquia-service-bridge status 2>&1 || true
+
+    echo "--- BRIDGE_SYNC_VERBOSE ---"
+    reliquia-service-bridge sync --dry-run 2>&1 || true
+
+    echo "--- BRIDGE_FORKING_CHECK ---"
+    if [ -f /usr/lib/systemd/system/nginx.service ]; then
+        reliquia-service-bridge translate /usr/lib/systemd/system/nginx.service 2>&1 || true
+    fi
+
+    echo "--- RUNIT_SERVICES_AFTER_APT ---"
+    sv status /etc/service/* 2>/dev/null || true
+
+    # Probar si sshd está corriendo bajo runit (ya sea traducido por bridge o nativo de runit-services)
+    ssh_sv_dir=""
+    if [ -d /etc/service/ssh ]; then
+        ssh_sv_dir="/etc/service/ssh"
+    elif [ -d /etc/service/sshd ]; then
+        ssh_sv_dir="/etc/service/sshd"
+    fi
+    if [ -n "$ssh_sv_dir" ]; then
+        echo "ssh_service_dir=$ssh_sv_dir"
+        echo "ssh_service_status=$(sv status "$ssh_sv_dir" 2>&1 || true)"
+    else
+        echo "ssh_service_dir=none"
+    fi
+
+    echo "=== RELIQUIA_APT_REPORT_END ==="
+}
+
+case "$MODE" in
+    fase1)
+        run_mode_fase1
+        ;;
+    audio-hotplug)
+        run_mode_audio_hotplug
+        ;;
+    apt-compat)
+        run_mode_apt_compat
+        ;;
+    *)
+        echo "[reliquia-fase1-qa] Modo desconocido: $MODE" >&2
+        exit 2
+        ;;
+esac
