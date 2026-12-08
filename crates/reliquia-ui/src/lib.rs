@@ -25,13 +25,13 @@ pub mod widget;
 pub mod widgets;
 
 pub use app::{App, WindowConfig, render_headless, run};
-pub use event::{CursorShape, Event, Key, KeyEvent, Modifiers, PointerButton};
+pub use event::{ClipboardTarget, CursorShape, Event, Key, KeyEvent, Modifiers, PointerButton};
 pub use geom::{IRect, Rect};
 pub use icons::Icon;
 pub use reliquia_core::theme::{Color, Palette, ThemeMode};
 pub use theme::{Theme, Tok};
 pub use ui::{FrameStats, OverlayKind, Ui};
-pub use widget::{Action, ActionKind, Id, State, Widget};
+pub use widget::{Action, ActionKind, ClipboardOp, Id, State, Widget};
 
 /// Breakpoint de responsividad definido en `plan.md`: debajo de 720 px la navegación colapsa.
 pub const COMPACT_BREAKPOINT_PX: u32 = 720;

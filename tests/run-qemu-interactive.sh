@@ -6,11 +6,13 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-PROFILE="${RELIQUIA_PROFILE:-fase1}"
+PROFILE="${RELIQUIA_PROFILE:-fase2}"
 IMAGE="${DISK_IMAGE:-$REPO_ROOT/out/reliquia-${PROFILE}.img}"
 
-if [[ ! -f "$IMAGE" && -f "$REPO_ROOT/out/reliquia-fase0.img" ]]; then
-    IMAGE="$REPO_ROOT/out/reliquia-fase0.img"
-fi
+for fallback in fase1 fase0; do
+    if [[ ! -f "$IMAGE" && -f "$REPO_ROOT/out/reliquia-${fallback}.img" ]]; then
+        IMAGE="$REPO_ROOT/out/reliquia-${fallback}.img"
+    fi
+done
 
 exec python3 "$SCRIPT_DIR/qemu-fase0.py" --interactive --image "$IMAGE" "$@"

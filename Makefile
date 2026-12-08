@@ -1,4 +1,4 @@
-.PHONY: rust-test rust-build rootfs image test-qemu test-fase1 test-fase1-core test-fase1-audio test-fase1-apt test-fase2 ui-demo run-tty fase0 fase1 fase2 clean
+.PHONY: rust-test rust-build rootfs image test-qemu test-fase1 test-fase1-core test-fase1-audio test-fase1-apt test-fase2 test-fase2-x11 test-fase2-qemu ui-demo run-tty fase0 fase1 fase2 clean
 
 rust-test:
 	cargo test --workspace
@@ -32,6 +32,13 @@ test-fase2:
 	cargo build --release --bin reliquia
 	./target/release/reliquia ui-demo --qa out/ui-qa
 
+test-fase2-x11:
+	cargo build --release --bin reliquia
+	python3 ./tests/test-fase2-x11.py --binary ./target/release/reliquia
+
+test-fase2-qemu:
+	python3 ./tests/qemu-fase2.py
+
 ui-demo:
 	cargo run --release --bin reliquia -- ui-demo --bench
 
@@ -49,6 +56,9 @@ fase1: rust-test
 	python3 ./tests/qemu-fase1.py --suite all
 
 fase2: rust-test test-fase2
+	RELIQUIA_PROFILE=fase2 ./build/build-rootfs.sh
+	RELIQUIA_PROFILE=fase2 ./build/build-image.sh
+	python3 ./tests/qemu-fase2.py
 
 clean:
 	rm -rf out/

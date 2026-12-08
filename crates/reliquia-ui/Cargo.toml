@@ -6,6 +6,11 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+default = []
+# Rasterizador SVG completo (filtros, CSS, texto embebido) opcional para íconos externos arbitrarios.
+full-svg = ["dep:resvg"]
+
 [dependencies]
 reliquia-core.workspace = true
 x11rb = { version = "0.14", features = ["shm", "cursor", "resource_manager"] }
@@ -15,4 +20,4 @@ polling = "3.12"
 taffy = { version = "0.16", default-features = false, features = ["std", "taffy_tree", "flexbox", "grid", "block_layout", "content_size"] }
 tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd", "png-format"] }
 cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash"] }
-resvg = { version = "0.51", default-features = false }
+resvg = { version = "0.51", default-features = false, optional = true }

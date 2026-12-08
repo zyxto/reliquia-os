@@ -275,7 +275,7 @@ Cada compilación se valida automáticamente contra 3 perfiles virtuales:
 - [x] Integrar `tiny-skia` + `cosmic-text` + `resvg` (renderizado 2D nítido sin GPU 3D).
 - [x] Crear catálogo base de widgets modernos (botones, toggles, sliders, inputs de texto/contraseña, listas virtuales, tabs, popovers, diálogos) con temas Claro y Oscuro.
 - **Entregable:** Demo funcional de `reliquia-ui` corriendo en 640×480 y 1920×1080 en < 4 MB de RAM y < 20 ms de arranque.
-  - *Estado (7 dic 2026):* demo `reliquia ui-demo` funcionando en X11 y sin servidor X (`--screenshot`, `--qa`); QA sin desbordes en 640×480 → 1920×1080, ambos temas. Memoria anónima propia **~2 MB** (cumple); PSS total ~7,5 MB porque incluye el código del binario (compartido entre applets). Arranque al primer cuadro **19–29 ms** en Xephyr: falta bajarlo de forma estable a < 20 ms y medirlo en QEMU (ver README, «Pendiente para cerrar Fase 2»).
+  - *Estado (8 dic 2026 — **Completada y verificada en QEMU, 25/25 gates PASS**):* `reliquia ui-demo` validado en QEMU (512 MiB RAM, 1 vCPU, KVM) sobre `Xvfb` + `MIT-SHM` con **5,6 ms** de primer cuadro y **1,24 MB** de RAM anónima en `640×480`, **18,7 ms** y **1,32 MB** de RAM anónima en `1920×1080`, **0,0 % CPU / 0 despertares** en reposo, portapapeles X11 (`CLIPBOARD`/`PRIMARY`), deshacer/rehacer, doble clic, pestañas con scroll horizontal, interacción real automatizada (`xdotool`/`xclip`/teclas muertas), fuentes `Cascadia Code`/`DejaVu` y `xserver-xorg-core` en el rootfs (`reliquia` **4,17 MiB**, **30/30** capturas QA sin desbordes). Base lista para iniciar Fase 3 (`ReliquiaWM`).
 
 ### Fase 3: Gestor de Ventanas `ReliquiaWM` (Semanas 12–17)
 - [ ] Núcleo X11/XCB en Rust: gestión de ventanas, foco, workspaces, cumplimiento ICCCM/EWMH y *window snapping*.

@@ -4,7 +4,7 @@ use std::any::Any;
 
 use taffy::{AvailableSpace, Size, Style};
 
-use crate::event::{CursorShape, Event, Modifiers};
+use crate::event::{ClipboardTarget, CursorShape, Event, Modifiers};
 use crate::geom::Rect;
 use crate::paint::PaintCx;
 use crate::text::TextSystem;
@@ -56,6 +56,13 @@ impl State {
     }
 }
 
+/// Operaciones de portapapeles pedidas por un widget para que ejecute el backend.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClipboardOp {
+    Copy { target: ClipboardTarget, text: String },
+    RequestPaste { target: ClipboardTarget, widget: Id },
+}
+
 /// Pedidos que un widget hace al árbol mientras maneja un evento.
 #[derive(Debug, Default, Clone, Copy)]
 pub(crate) struct Requests {
@@ -76,6 +83,7 @@ pub struct EventCx<'a> {
     pub theme: &'a Theme,
     pub mods: Modifiers,
     pub(crate) actions: &'a mut Vec<Action>,
+    pub(crate) clipboard: &'a mut Vec<ClipboardOp>,
     pub(crate) req: Requests,
 }
 
@@ -87,12 +95,23 @@ impl<'a> EventCx<'a> {
         theme: &'a Theme,
         mods: Modifiers,
         actions: &'a mut Vec<Action>,
+        clipboard: &'a mut Vec<ClipboardOp>,
     ) -> Self {
-        Self { id, rect, text, theme, mods, actions, req: Requests::default() }
+        Self { id, rect, text, theme, mods, actions, clipboard, req: Requests::default() }
     }
 
     pub fn emit(&mut self, kind: ActionKind) {
         self.actions.push(Action { id: self.id, kind });
+    }
+
+    /// Copia `text` a la selección X11 indicada (`CLIPBOARD` o `PRIMARY`).
+    pub fn copy_clipboard(&mut self, target: ClipboardTarget, text: impl Into<String>) {
+        self.clipboard.push(ClipboardOp::Copy { target, text: text.into() });
+    }
+
+    /// Pide pegar desde la selección X11 indicada; el texto llegará en [`Event::Paste`].
+    pub fn request_paste(&mut self, target: ClipboardTarget) {
+        self.clipboard.push(ClipboardOp::RequestPaste { target, widget: self.id });
     }
 
     /// Volver a pintar este widget (solo su rectángulo).

@@ -6,7 +6,7 @@
 //! «á é í ó ú ü ñ» y AltGr para «@ # ~ \ |».
 
 use x11rb::connection::Connection;
-use x11rb::protocol::xproto::{ConnectionExt, KeyButMask};
+use x11rb::protocol::xproto::{ConnectionExt, GetKeyboardMappingReply, KeyButMask};
 
 use crate::event::{Key, KeyEvent, Modifiers};
 
@@ -31,6 +31,16 @@ impl Keyboard {
         let mut kb = Self { min_keycode: 8, per_keycode: 0, syms: Vec::new(), dead: None };
         kb.refresh(conn)?;
         Ok(kb)
+    }
+
+    /// Construye el mapa a partir de una respuesta `GetKeyboardMapping` ya pedida en pipeline.
+    pub fn from_reply(min_keycode: u8, reply: GetKeyboardMappingReply) -> Self {
+        Self {
+            min_keycode,
+            per_keycode: usize::from(reply.keysyms_per_keycode),
+            syms: reply.keysyms,
+            dead: None,
+        }
     }
 
     /// Relee el mapa (tras un `MappingNotify`, p. ej. cambio de distribución).

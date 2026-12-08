@@ -1,0 +1,57 @@
+#!/bin/sh
+# Suite de verificación dentro de la VM QEMU para Fase 2 (`reliquia-ui`).
+set -eu
+
+mkdir -p /tmp/.X11-unix
+chown root:root /tmp/.X11-unix
+chmod 1777 /tmp/.X11-unix
+
+uid="$(id -u reliquia)"
+gid="$(id -g reliquia)"
+rdir="/run/user/$uid"
+mkdir -p "$rdir"
+chown "$uid:$gid" "$rdir"
+chmod 0700 "$rdir"
+
+echo "=== RELIQUIA_FASE2_REPORT_BEGIN ==="
+
+echo "--- SYSTEM_CHECKS ---"
+echo "uname=$(uname -r)"
+echo "pid1_comm=$(ps -p 1 -o comm= | tr -d ' ')"
+echo "systemd_installed=$(dpkg-query -W -f='${Status}\n' systemd 2>/dev/null | grep -c 'install ok installed' || true)"
+echo "systemd_sysv_installed=$(dpkg-query -W -f='${Status}\n' systemd-sysv 2>/dev/null | grep -c 'install ok installed' || true)"
+echo "xorg_core_installed=$(dpkg-query -W -f='${Status}\n' xserver-xorg-core 2>/dev/null | grep -c 'install ok installed' || true)"
+echo "xvfb_installed=$(dpkg-query -W -f='${Status}\n' xvfb 2>/dev/null | grep -c 'install ok installed' || true)"
+echo "fonts_cascadia_installed=$(dpkg-query -W -f='${Status}\n' fonts-cascadia-code 2>/dev/null | grep -c 'install ok installed' || true)"
+echo "fonts_dejavu_installed=$(dpkg-query -W -f='${Status}\n' fonts-dejavu-core 2>/dev/null | grep -c 'install ok installed' || true)"
+echo "reliquia_bin_bytes=$(stat -c %s /usr/bin/reliquia 2>/dev/null || echo 0)"
+echo "cascadia_files=$(find /usr/share/fonts -iname '*cascadia*' 2>/dev/null | tr '\n' ',' | sed 's/,$//')"
+echo "dejavu_files=$(find /usr/share/fonts -iname 'DejaVuSans*.ttf' 2>/dev/null | tr '\n' ',' | sed 's/,$//')"
+
+echo "--- FREE_BASE_KIB ---"
+free -k
+
+echo "--- HEADLESS_QA ---"
+qa_rc=0
+qa_out="$(su -s /bin/sh reliquia -c 'reliquia ui-demo --qa /tmp/reliquia-ui-qa' 2>&1)" || qa_rc=$?
+echo "headless_qa_rc=$qa_rc"
+echo "$qa_out" | tail -n 3
+rm -rf /tmp/reliquia-ui-qa
+
+echo "--- X11_SUITE_JSON ---"
+x11_rc=0
+su -s /bin/sh reliquia -c \
+    "XDG_RUNTIME_DIR='$rdir' python3 /usr/local/bin/reliquia-fase2-x11 \
+        --binary /usr/bin/reliquia \
+        --display-num 96 \
+        --idle-seconds 2.5 \
+        --max-startup-ms 20.0 \
+        --max-anon-kb 4096 \
+        --require-shm \
+        --require-xdotool" \
+    || x11_rc=$?
+
+echo "--- X11_SUITE_STATUS ---"
+echo "x11_suite_rc=$x11_rc"
+
+echo "=== RELIQUIA_FASE2_REPORT_END ==="

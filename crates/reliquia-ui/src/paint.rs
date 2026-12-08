@@ -75,21 +75,28 @@ fn blend_mask(dst: &mut [u8], dw: i32, clip: Clip, x: i32, y: i32, w: i32, h: i3
         return;
     }
     let (cb, cg, cr, ca) = (u32::from(color.b), u32::from(color.g), u32::from(color.r), u32::from(color.a));
+    let opaque_color = color.a == 255;
+    let solid_px = [color.b, color.g, color.r, 255];
     for py in y0..y1 {
         let mrow = ((py - y) * w) as usize;
         let drow = (py * dw) as usize * 4;
-        for px in x0..x1 {
-            let cov = u32::from(mask[mrow + (px - x) as usize]);
-            if cov == 0 {
+        let mslice = &mask[mrow + (x0 - x) as usize..mrow + (x1 - x) as usize];
+        let dslice = &mut dst[drow + x0 as usize * 4..drow + x1 as usize * 4];
+        for (&cov_u8, d) in mslice.iter().zip(dslice.chunks_exact_mut(4)) {
+            if cov_u8 == 0 {
                 continue;
             }
-            let a = mul255(cov, ca);
-            let i = drow + px as usize * 4;
+            if opaque_color && cov_u8 == 255 {
+                d.copy_from_slice(&solid_px);
+                continue;
+            }
+            let cov = u32::from(cov_u8);
+            let a = if opaque_color { cov } else { mul255(cov, ca) };
             let inv = 255 - a;
-            dst[i] = (mul255(cb, a) + mul255(u32::from(dst[i]), inv)) as u8;
-            dst[i + 1] = (mul255(cg, a) + mul255(u32::from(dst[i + 1]), inv)) as u8;
-            dst[i + 2] = (mul255(cr, a) + mul255(u32::from(dst[i + 2]), inv)) as u8;
-            dst[i + 3] = (a + mul255(u32::from(dst[i + 3]), inv)) as u8;
+            d[0] = (mul255(cb, a) + mul255(u32::from(d[0]), inv)) as u8;
+            d[1] = (mul255(cg, a) + mul255(u32::from(d[1]), inv)) as u8;
+            d[2] = (mul255(cr, a) + mul255(u32::from(d[2]), inv)) as u8;
+            d[3] = (a + mul255(u32::from(d[3]), inv)) as u8;
         }
     }
 }
@@ -218,22 +225,42 @@ impl ShadowCache {
 }
 
 fn box_blur(src: &[u8], dst: &mut [u8], w: usize, h: usize, r: usize, horizontal: bool) {
-    let (outer, inner) = if horizontal { (h, w) } else { (w, h) };
-    let idx = |o: usize, i: usize| if horizontal { o * w + i } else { i * w + o };
     let div = (2 * r + 1) as u32;
-    for o in 0..outer {
-        let mut sum: u32 = 0;
-        for i in 0..=r.min(inner.saturating_sub(1)) {
-            sum += u32::from(src[idx(o, i)]);
-        }
-        for i in 0..inner {
-            dst[idx(o, i)] = ((sum + div / 2) / div) as u8;
-            let add = i + r + 1;
-            if add < inner {
-                sum += u32::from(src[idx(o, add)]);
+    let half = div / 2;
+    if horizontal {
+        for o in 0..h {
+            let srow = &src[o * w..(o + 1) * w];
+            let drow = &mut dst[o * w..(o + 1) * w];
+            let mut sum: u32 = 0;
+            for &v in &srow[..=r.min(w.saturating_sub(1))] {
+                sum += u32::from(v);
             }
-            if i >= r {
-                sum -= u32::from(src[idx(o, i - r)]);
+            for i in 0..w {
+                drow[i] = ((sum + half) / div) as u8;
+                let add = i + r + 1;
+                if add < w {
+                    sum += u32::from(srow[add]);
+                }
+                if i >= r {
+                    sum -= u32::from(srow[i - r]);
+                }
+            }
+        }
+    } else {
+        for o in 0..w {
+            let mut sum: u32 = 0;
+            for i in 0..=r.min(h.saturating_sub(1)) {
+                sum += u32::from(src[i * w + o]);
+            }
+            for i in 0..h {
+                dst[i * w + o] = ((sum + half) / div) as u8;
+                let add = i + r + 1;
+                if add < h {
+                    sum += u32::from(src[add * w + o]);
+                }
+                if i >= r {
+                    sum -= u32::from(src[(i - r) * w + o]);
+                }
             }
         }
     }
@@ -372,12 +399,19 @@ impl<'a> PaintCx<'a> {
             mul255(u32::from(color.r), a) as u8,
             color.a,
         ];
+        let px32 = u32::from_ne_bytes(px);
         for y in area.y..area.bottom() {
             let row = ((y - oy) as usize * dw + (area.x - ox) as usize) * 4;
             let span = &mut data[row..row + area.w as usize * 4];
             if color.a == 255 {
-                for d in span.chunks_exact_mut(4) {
-                    d.copy_from_slice(&px);
+                // SAFETY: `span` tiene longitud múltiplo de 4 y alineación de píxeles BGRA (4 bytes).
+                let (prefix, middle, suffix) = unsafe { span.align_to_mut::<u32>() };
+                if prefix.is_empty() && suffix.is_empty() {
+                    middle.fill(px32);
+                } else {
+                    for d in span.chunks_exact_mut(4) {
+                        d.copy_from_slice(&px);
+                    }
                 }
             } else {
                 let inv = 255 - a;
@@ -484,7 +518,11 @@ impl<'a> PaintCx<'a> {
                 continue;
             }
             for glyph in run.glyphs {
-                let phys = glyph.physical((0.0, 0.0), 1.0);
+                let mut phys = glyph.physical((0.0, 0.0), 1.0);
+                // Con hinting activado y máscaras en escala de grises, alinear a bin 0
+                // evita rasterizar 4 variantes subpíxel del mismo glifo en el arranque.
+                phys.cache_key.x_bin = cosmic_text::SubpixelBin::Zero;
+                phys.cache_key.y_bin = cosmic_text::SubpixelBin::Zero;
                 let Some(img) = cache.get_image(fonts, phys.cache_key) else { continue };
                 let gx = ox + phys.x + img.placement.left;
                 if gx > clip.2 {

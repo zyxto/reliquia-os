@@ -7,8 +7,11 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT_DIR="${OUT_DIR:-$REPO_ROOT/out}"
 CACHE_DIR="${CACHE_DIR:-$OUT_DIR/cache}"
 
-# Perfil de compilación: 'fase0' (TTY mínimo < 70 MiB) o 'fase1' (Core completo sin systemd + audio + red)
-RELIQUIA_PROFILE="${RELIQUIA_PROFILE:-fase1}"
+# Perfil de compilación:
+#   'fase0' (TTY mínimo < 70 MiB)
+#   'fase1' (Core sin systemd + audio + red)
+#   'fase2' (Core + Xorg mínimo/Xvfb + fuentes + herramientas QA de reliquia-ui, listo para Fase 3)
+RELIQUIA_PROFILE="${RELIQUIA_PROFILE:-fase2}"
 
 # Debian Stable (trixie es Debian 13 Stable; se puede sobreescribir con DEBIAN_SUITE)
 DEBIAN_SUITE="${DEBIAN_SUITE:-trixie}"

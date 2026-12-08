@@ -193,17 +193,36 @@ pub(crate) fn measure_text(
             let (_, h) = layout.layout(ts, Some(w));
             (w, h)
         }
-        (None, AvailableSpace::MinContent) => {
-            let w = layout.min_content_width(ts);
-            let (_, h) = layout.layout(ts, Some(w.max(1.0)));
-            (w, h)
-        }
-        (None, AvailableSpace::Definite(max)) => {
-            let (nat, _) = layout.layout(ts, None);
-            let w = nat.min(max.max(0.0));
-            let (_, h) = layout.layout(ts, Some(w.max(1.0)));
-            (if nat <= max { nat } else { w }, h)
-        }
+        (None, AvailableSpace::MinContent) => match layout.overflow() {
+            Overflow::Wrap => {
+                // Evita moldear con ancho 1 px (que partiría cada letra en una línea en cosmic-text).
+                // El ancho mínimo útil es una estimación conservadora de la palabra más larga.
+                let max_word_chars = layout.text().split_whitespace().map(|w| w.chars().count()).max().unwrap_or(0);
+                let est_w = (max_word_chars as f32 * layout.style().size * 0.55).min(120.0);
+                (est_w, layout.style().line_height)
+            }
+            Overflow::Ellipsis => {
+                let (nat, h) = layout.layout(ts, None);
+                (nat.min(layout.style().size * 3.0), h)
+            }
+            Overflow::Clip => layout.layout(ts, None),
+        },
+        (None, AvailableSpace::Definite(max)) => match layout.overflow() {
+            Overflow::Wrap => {
+                let (mw, h) = layout.layout(ts, Some(max.max(1.0)));
+                (mw.min(max.max(0.0)), h)
+            }
+            Overflow::Ellipsis | Overflow::Clip => {
+                let (nat, nat_h) = layout.layout(ts, None);
+                if nat <= max {
+                    (nat, nat_h)
+                } else {
+                    let w = max.max(0.0);
+                    let (_, h) = layout.layout(ts, Some(w.max(1.0)));
+                    (w, h)
+                }
+            }
+        },
         (None, AvailableSpace::MaxContent) => layout.layout(ts, None),
     };
     Size { width: w.ceil(), height: known.height.unwrap_or(h) }

@@ -7,6 +7,7 @@
 //! 4. `ShmPutImage` por rectángulo y una ida y vuelta para saber que Xorg ya leyó.
 //! 5. Se duerme en `epoll` hasta el próximo evento o temporizador: 0 % de CPU en reposo.
 
+use std::io::Write as _;
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::ptr::NonNull;
 use std::time::{Duration, Instant};
@@ -18,19 +19,20 @@ use x11rb::protocol::Event as XEvent;
 use x11rb::protocol::shm::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::{
     AtomEnum, ConnectionExt as _, CreateGCAux, CreateWindowAux, EventMask, Gravity, ImageFormat, ImageOrder,
-    PropMode, VisualClass, WindowClass,
+    PropMode, SELECTION_NOTIFY_EVENT, SelectionNotifyEvent, SelectionRequestEvent, VisualClass, WindowClass,
 };
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
-use x11rb::{COPY_DEPTH_FROM_PARENT, COPY_FROM_PARENT};
+use x11rb::{COPY_DEPTH_FROM_PARENT, COPY_FROM_PARENT, CURRENT_TIME};
 
 use super::Error;
 use super::keyboard::Keyboard;
 use crate::app::{App, MemoryReport, RunReport, WindowConfig, process_start, pump_actions};
-use crate::event::{CursorShape, PointerButton};
+use crate::event::{ClipboardTarget, CursorShape, PointerButton};
 use crate::geom::IRect;
 use crate::theme::{Theme, Tok};
 use crate::ui::Ui;
+use crate::widget::{ClipboardOp, Id};
 
 x11rb::atom_manager! {
     Atoms: AtomsCookie {
@@ -41,6 +43,10 @@ x11rb::atom_manager! {
         _NET_WM_WINDOW_TYPE,
         _NET_WM_WINDOW_TYPE_NORMAL,
         UTF8_STRING,
+        CLIPBOARD,
+        TARGETS,
+        TEXT,
+        RELIQUIA_SEL,
     }
 }
 
@@ -55,9 +61,12 @@ struct ShmBuffer {
 }
 
 impl ShmBuffer {
-    fn new(conn: &RustConnection, bytes: usize) -> Result<Self, Error> {
-        // Margen para que agrandar la ventana de a poco no recree el segmento a cada paso.
-        let cap = (bytes + bytes / 4).div_ceil(64 * 1024) * 64 * 1024;
+    fn new_pipelined<'a>(
+        conn: &'a RustConnection,
+        bytes: usize,
+    ) -> Result<(Self, x11rb::cookie::VoidCookie<'a, RustConnection>), Error> {
+        // Margen acotado (hasta 512 kB) para que agrandar la ventana de a poco no recree el segmento a cada paso.
+        let cap = (bytes + (bytes / 4).min(512 * 1024)).div_ceil(64 * 1024) * 64 * 1024;
         let fd: OwnedFd = rustix::fs::memfd_create("reliquia-ui", rustix::fs::MemfdFlags::CLOEXEC)
             .map_err(std::io::Error::from)?;
         rustix::fs::ftruncate(&fd, cap as u64).map_err(std::io::Error::from)?;
@@ -75,8 +84,17 @@ impl ShmBuffer {
         .map_err(std::io::Error::from)?;
         let seg = conn.generate_id()?;
         // El descriptor viaja al servidor (SCM_RIGHTS); el mapeo local sigue válido.
-        conn.shm_attach_fd(seg, fd, false)?.check()?;
-        Ok(Self { seg, ptr: NonNull::new(ptr.cast()).expect("mmap no devuelve nulo"), cap })
+        let cookie = conn.shm_attach_fd(seg, fd, false)?;
+        Ok((Self { seg, ptr: NonNull::new(ptr.cast()).expect("mmap no devuelve nulo"), cap }, cookie))
+    }
+
+    fn new(conn: &RustConnection, bytes: usize) -> Result<Self, Error> {
+        let (buf, cookie) = Self::new_pipelined(conn, bytes)?;
+        if let Err(e) = cookie.check() {
+            buf.release(conn);
+            return Err(e.into());
+        }
+        Ok(buf)
     }
 
     fn bytes(&mut self, len: usize) -> &mut [u8] {
@@ -101,6 +119,7 @@ enum Backbuffer {
 
 struct Window {
     conn: RustConnection,
+    screen_num: usize,
     win: u32,
     gc: u32,
     depth: u8,
@@ -108,8 +127,12 @@ struct Window {
     size: (u32, u32),
     buffer: Backbuffer,
     shm_ok: bool,
-    cursors: [u32; 3],
+    cursors: Option<[u32; 3]>,
     cursor: CursorShape,
+    last_time: u32,
+    clipboard_data: Option<String>,
+    primary_data: Option<String>,
+    pending_paste: Option<(ClipboardTarget, Id, bool)>,
 }
 
 impl Window {
@@ -216,17 +239,143 @@ impl Window {
         Ok(())
     }
 
+    fn load_cursors(&mut self) -> [u32; 3] {
+        if let Some(c) = self.cursors {
+            return c;
+        }
+        let db = x11rb::resource_manager::new_from_default(&self.conn).ok();
+        let handle = db
+            .as_ref()
+            .and_then(|d| x11rb::cursor::Handle::new(&self.conn, self.screen_num, d).ok())
+            .and_then(|c| c.reply().ok());
+        let loaded = match handle {
+            Some(h) => [
+                h.load_cursor(&self.conn, "left_ptr").unwrap_or(0),
+                h.load_cursor(&self.conn, "xterm").unwrap_or(0),
+                h.load_cursor(&self.conn, "hand2").unwrap_or(0),
+            ],
+            None => [0, 0, 0],
+        };
+        self.cursors = Some(loaded);
+        loaded
+    }
+
     fn set_cursor(&mut self, shape: CursorShape) -> Result<(), Error> {
         if shape == self.cursor {
             return Ok(());
         }
         self.cursor = shape;
+        let cursors = self.load_cursors();
         let c = match shape {
-            CursorShape::Default => self.cursors[0],
-            CursorShape::Text => self.cursors[1],
-            CursorShape::Pointer => self.cursors[2],
+            CursorShape::Default => cursors[0],
+            CursorShape::Text => cursors[1],
+            CursorShape::Pointer => cursors[2],
         };
         self.conn.change_window_attributes(self.win, &x11rb::protocol::xproto::ChangeWindowAttributesAux::new().cursor(c))?;
+        Ok(())
+    }
+
+    fn selection_atom(&self, target: ClipboardTarget) -> u32 {
+        match target {
+            ClipboardTarget::Clipboard => self.atoms.CLIPBOARD,
+            ClipboardTarget::Primary => u32::from(AtomEnum::PRIMARY),
+        }
+    }
+
+    fn selection_slot(&self, selection: u32) -> Option<&str> {
+        if selection == self.atoms.CLIPBOARD {
+            self.clipboard_data.as_deref()
+        } else if selection == u32::from(AtomEnum::PRIMARY) {
+            self.primary_data.as_deref()
+        } else {
+            None
+        }
+    }
+
+    fn process_clipboard(&mut self, ui: &mut Ui) -> Result<(), Error> {
+        for op in ui.take_clipboard_ops() {
+            match op {
+                ClipboardOp::Copy { target, text } => {
+                    let atom = self.selection_atom(target);
+                    match target {
+                        ClipboardTarget::Clipboard => self.clipboard_data = Some(text),
+                        ClipboardTarget::Primary => self.primary_data = Some(text),
+                    }
+                    let ts = if self.last_time != 0 { self.last_time } else { CURRENT_TIME };
+                    self.conn.set_selection_owner(self.win, atom, ts)?;
+                }
+                ClipboardOp::RequestPaste { target, widget } => {
+                    let local = match target {
+                        ClipboardTarget::Clipboard => self.clipboard_data.clone(),
+                        ClipboardTarget::Primary => self.primary_data.clone(),
+                    };
+                    if let Some(text) = local {
+                        ui.deliver_paste(widget, text);
+                    } else {
+                        let atom = self.selection_atom(target);
+                        let ts = if self.last_time != 0 { self.last_time } else { CURRENT_TIME };
+                        self.pending_paste = Some((target, widget, false));
+                        self.conn.convert_selection(self.win, atom, self.atoms.UTF8_STRING, self.atoms.RELIQUIA_SEL, ts)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn handle_selection_request(&mut self, req: SelectionRequestEvent) -> Result<(), Error> {
+        let prop = if req.property == x11rb::NONE { req.target } else { req.property };
+        let string_atom = u32::from(AtomEnum::STRING);
+        let reply_prop = if let Some(text) = self.selection_slot(req.selection) {
+            if req.target == self.atoms.TARGETS {
+                let targets = [self.atoms.TARGETS, self.atoms.UTF8_STRING, string_atom, self.atoms.TEXT];
+                self.conn.change_property32(PropMode::REPLACE, req.requestor, prop, AtomEnum::ATOM, &targets)?;
+                prop
+            } else if req.target == self.atoms.UTF8_STRING || req.target == string_atom || req.target == self.atoms.TEXT {
+                self.conn.change_property8(PropMode::REPLACE, req.requestor, prop, req.target, text.as_bytes())?;
+                prop
+            } else {
+                x11rb::NONE
+            }
+        } else {
+            x11rb::NONE
+        };
+        let notify = SelectionNotifyEvent {
+            response_type: SELECTION_NOTIFY_EVENT,
+            sequence: 0,
+            time: req.time,
+            requestor: req.requestor,
+            selection: req.selection,
+            target: req.target,
+            property: reply_prop,
+        };
+        self.conn.send_event(false, req.requestor, EventMask::NO_EVENT, notify)?;
+        self.conn.flush()?;
+        Ok(())
+    }
+
+    fn handle_selection_notify(&mut self, ev: SelectionNotifyEvent, ui: &mut Ui) -> Result<(), Error> {
+        let Some((target, widget, tried_fallback)) = self.pending_paste.take() else {
+            return Ok(());
+        };
+        if ev.property == x11rb::NONE {
+            if !tried_fallback {
+                let atom = self.selection_atom(target);
+                let ts = if self.last_time != 0 { self.last_time } else { CURRENT_TIME };
+                self.pending_paste = Some((target, widget, true));
+                self.conn.convert_selection(self.win, atom, u32::from(AtomEnum::STRING), self.atoms.RELIQUIA_SEL, ts)?;
+            }
+            return Ok(());
+        }
+        let reply = self.conn.get_property(true, self.win, ev.property, AtomEnum::ANY, 0, 65536)?.reply()?;
+        let text = if reply.type_ == u32::from(AtomEnum::STRING) {
+            reply.value.into_iter().map(char::from).collect()
+        } else {
+            String::from_utf8_lossy(&reply.value).into_owned()
+        };
+        if !text.is_empty() {
+            ui.deliver_paste(widget, text);
+        }
         Ok(())
     }
 }
@@ -236,13 +385,25 @@ fn pixel(theme: &Theme, tok: Tok) -> u32 {
     (u32::from(c.r) << 16) | (u32::from(c.g) << 8) | u32::from(c.b)
 }
 
-fn detect_scale(db: &x11rb::resource_manager::Database) -> f32 {
-    if let Some(s) = std::env::var("RELIQUIA_SCALE").ok().and_then(|v| v.parse::<f32>().ok()) {
-        return s.clamp(0.5, 4.0);
+fn parse_xft_dpi(rm_bytes: &[u8]) -> Option<f32> {
+    let text = std::str::from_utf8(rm_bytes).ok()?;
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("Xft.dpi:") {
+            if let Ok(dpi) = rest.trim().parse::<f32>() {
+                if dpi > 96.0 {
+                    return Some(((dpi / 96.0) * 4.0).round() / 4.0);
+                }
+            }
+        }
     }
-    match db.get_value::<u32>("Xft.dpi", "") {
-        Ok(Some(dpi)) if dpi > 96 => ((dpi as f32 / 96.0) * 4.0).round() / 4.0,
-        _ => 1.0,
+    None
+}
+
+fn is_local_display() -> bool {
+    match std::env::var("DISPLAY") {
+        Ok(d) => d.starts_with(':') || d.starts_with('/') || d.starts_with("unix:"),
+        Err(_) => true,
     }
 }
 
@@ -265,10 +426,9 @@ pub fn run(config: WindowConfig, mut app: impl App) -> Result<RunReport, Error> 
     };
     mark("run()");
     let (conn, screen_num) = x11rb::connect(None)?;
-    let atoms_cookie = Atoms::new(&conn)?;
-    let shm_cookie = conn.shm_query_version()?;
     let setup = conn.setup();
     let screen = setup.roots[screen_num].clone();
+    let (min_keycode, max_keycode) = (setup.min_keycode, setup.max_keycode);
 
     // Visual: TrueColor 24 bits, BGRX little-endian (lo que pinta `tiny-skia` con R↔B).
     let visual_ok = screen.allowed_depths.iter().flat_map(|d| d.visuals.iter()).any(|v| {
@@ -286,9 +446,23 @@ pub fn run(config: WindowConfig, mut app: impl App) -> Result<RunReport, Error> 
         )));
     }
 
+    // Todas las consultas iniciales en un solo lote (una sola ida y vuelta al servidor).
+    let env_scale = std::env::var("RELIQUIA_SCALE").ok().and_then(|v| v.parse::<f32>().ok()).map(|s| s.clamp(0.5, 4.0));
+    let known_scale = config.scale.or(env_scale);
+    let atoms_cookie = Atoms::new(&conn)?;
+    let shm_cookie = conn.shm_query_version()?;
+    let rm_cookie = known_scale
+        .is_none()
+        .then(|| conn.get_property(false, screen.root, AtomEnum::RESOURCE_MANAGER, AtomEnum::STRING, 0, 16384))
+        .transpose()?;
+    let kb_cookie = conn.get_keyboard_mapping(min_keycode, max_keycode - min_keycode + 1)?;
+    conn.flush()?;
+
     mark("conectado a X");
-    let db = x11rb::resource_manager::new_from_default(&conn)?;
-    let scale = config.scale.unwrap_or_else(|| detect_scale(&db));
+    let rm_reply = rm_cookie.and_then(|c| c.reply().ok());
+    let scale = known_scale
+        .or_else(|| rm_reply.as_ref().and_then(|r| parse_xft_dpi(&r.value)))
+        .unwrap_or(1.0);
     let pw = ((config.width as f32 * scale).round() as u32).min(u32::from(screen.width_in_pixels));
     let ph = ((config.height as f32 * scale).round() as u32).min(u32::from(screen.height_in_pixels));
     let theme = Theme::new(config.theme);
@@ -342,56 +516,93 @@ pub fn run(config: WindowConfig, mut app: impl App) -> Result<RunReport, Error> 
     hints.min_size = Some(((config.min_width as f32 * scale) as i32, (config.min_height as f32 * scale) as i32));
     hints.set_normal_hints(&conn, win)?;
 
-    let handle = x11rb::cursor::Handle::new(&conn, screen_num, &db).ok().and_then(|c| c.reply().ok());
-    let cursors = match handle {
-        Some(h) => [
-            h.load_cursor(&conn, "left_ptr").unwrap_or(0),
-            h.load_cursor(&conn, "xterm").unwrap_or(0),
-            h.load_cursor(&conn, "hand2").unwrap_or(0),
-        ],
-        None => [0, 0, 0],
-    };
-
-    let shm_ok = shm_cookie.reply().map(|v| (v.major_version, v.minor_version) >= (1, 2)).unwrap_or(false)
+    let shm_reply = shm_cookie.reply().ok();
+    let mut shm_ok = is_local_display()
+        && shm_reply.is_some_and(|v| (v.major_version, v.minor_version) >= (1, 2))
         && std::env::var_os("RELIQUIA_NO_SHM").is_none();
+    let mut keyboard = Keyboard::from_reply(min_keycode, kb_cookie.reply()?);
 
-    // La interfaz se arma antes de mapear: el primer Expose ya tiene qué mostrar.
-    mark("ventana creada");
-    let mut ui = Ui::new(config.theme, scale, pw, ph);
-    mark("fuentes cargadas");
-    app.build(&mut ui);
-    pump_actions(&mut ui, &mut app);
-    mark("árbol armado");
-    ui.update();
-    mark("layout");
+    // Enviamos `shm_attach_fd` y `map_window` en el mismo lote: Xorg mapea y adjunta SHM
+    // mientras nosotros armamos el árbol, calculamos el layout y pintamos el primer cuadro.
+    let need = (pw * ph * 4) as usize;
+    let (mut ui, buffer, initial_rects) = {
+        let init_shm = if shm_ok {
+            match ShmBuffer::new_pipelined(&conn, need) {
+                Ok(pair) => Some(pair),
+                Err(e) => {
+                    eprintln!("reliquia-ui: MIT-SHM no disponible ({e}); uso PutImage");
+                    shm_ok = false;
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        conn.map_window(win)?;
+        conn.flush()?;
+        mark("ventana creada y mapeada");
+
+        let mut ui = Ui::new(config.theme, scale, pw, ph);
+        mark("fuentes cargadas");
+        app.build(&mut ui);
+        pump_actions(&mut ui, &mut app);
+        mark("árbol armado");
+        ui.update();
+        mark("layout");
+
+        // Pintamos el primer cuadro antes de leer Expose: apenas Xorg la muestre, presentamos sin demora.
+        let (buffer, initial_rects) = match init_shm {
+            Some((mut shm_buf, attach_cookie)) => {
+                let rects = ui.render(shm_buf.bytes(need), pw, ph);
+                // En DISPLAY local con MIT-SHM >= 1.2 el adjunto ya viajó junto a map_window;
+                // evitar `.check()` ahorra una ida y vuelta síncrona antes del primer cuadro.
+                attach_cookie.ignore_error();
+                (Backbuffer::Shm(shm_buf), rects)
+            }
+            None => {
+                let mut local = vec![0u8; need];
+                let rects = ui.render(&mut local, pw, ph);
+                (Backbuffer::Local(local), rects)
+            }
+        };
+        mark("pintado inicial");
+        (ui, buffer, initial_rects)
+    };
 
     let mut w = Window {
         conn,
+        screen_num,
         win,
         gc,
         depth: screen.root_depth,
         atoms,
         size: (pw, ph),
-        buffer: Backbuffer::Local(Vec::new()),
+        buffer,
         shm_ok,
-        cursors,
+        cursors: None,
         cursor: CursorShape::Default,
+        last_time: 0,
+        clipboard_data: None,
+        primary_data: None,
+        pending_paste: None,
     };
-    w.ensure_buffer()?;
-    w.conn.map_window(win)?;
-    w.conn.flush()?;
 
-    mark("ventana mapeada");
-    let mut keyboard = Keyboard::new(&w.conn)?;
     let poller = Poller::new()?;
     // SAFETY: el descriptor de la conexión vive hasta el final de esta función; se quita antes.
     unsafe { poller.add(w.conn.stream().as_raw_fd(), PollEvent::readable(0))? };
     let mut events = Events::new();
 
-    let mut report = RunReport { shm: matches!(w.buffer, Backbuffer::Shm(_)), ..Default::default() };
+    let mut report = RunReport {
+        shm: matches!(w.buffer, Backbuffer::Shm(_)),
+        frames: u64::from(!initial_rects.is_empty()),
+        ..Default::default()
+    };
     let mut mapped = false;
     let mut first_frame_done = false;
     let mut expose = crate::geom::DirtyRegion::default();
+    for r in initial_rects {
+        expose.add(r);
+    }
     let mut closing = false;
     let mut backlog: Option<XEvent> = None;
 
@@ -433,11 +644,19 @@ pub fn run(config: WindowConfig, mut app: impl App) -> Result<RunReport, Error> 
                     }
                 }
                 XEvent::MotionNotify(e) => {
+                    w.last_time = e.time;
                     pending_motion = Some((f32::from(e.event_x) / scale, f32::from(e.event_y) / scale));
                 }
-                XEvent::EnterNotify(e) => ui.pointer_move(f32::from(e.event_x) / scale, f32::from(e.event_y) / scale),
-                XEvent::LeaveNotify(_) => ui.pointer_leave(),
+                XEvent::EnterNotify(e) => {
+                    w.last_time = e.time;
+                    ui.pointer_move(f32::from(e.event_x) / scale, f32::from(e.event_y) / scale);
+                }
+                XEvent::LeaveNotify(e) => {
+                    w.last_time = e.time;
+                    ui.pointer_leave();
+                }
                 XEvent::ButtonPress(e) => {
+                    w.last_time = e.time;
                     let (x, y) = (f32::from(e.event_x) / scale, f32::from(e.event_y) / scale);
                     ui.set_modifiers(crate::event::Modifiers {
                         shift: e.state.contains(x11rb::protocol::xproto::KeyButMask::SHIFT),
@@ -458,15 +677,26 @@ pub fn run(config: WindowConfig, mut app: impl App) -> Result<RunReport, Error> 
                     }
                 }
                 XEvent::ButtonRelease(e) => {
+                    w.last_time = e.time;
                     if let Some(b) = button(e.detail) {
                         ui.pointer_up(f32::from(e.event_x) / scale, f32::from(e.event_y) / scale, b);
                     }
                 }
                 XEvent::KeyPress(e) => {
+                    w.last_time = e.time;
                     if let Some(k) = keyboard.translate(e.detail, e.state) {
                         ui.key(k);
                     }
                 }
+                XEvent::SelectionRequest(req) => w.handle_selection_request(req)?,
+                XEvent::SelectionClear(ev) => {
+                    if ev.selection == w.atoms.CLIPBOARD {
+                        w.clipboard_data = None;
+                    } else if ev.selection == u32::from(AtomEnum::PRIMARY) {
+                        w.primary_data = None;
+                    }
+                }
+                XEvent::SelectionNotify(ev) => w.handle_selection_notify(ev, &mut ui)?,
                 XEvent::MappingNotify(_) => keyboard.refresh(&w.conn)?,
                 XEvent::ClientMessage(e) => {
                     if e.format == 32 && e.data.as_data32()[0] == w.atoms.WM_DELETE_WINDOW {
@@ -481,11 +711,13 @@ pub fn run(config: WindowConfig, mut app: impl App) -> Result<RunReport, Error> 
             ui.pointer_move(x, y);
         }
 
-        // 2. Acciones y temporizadores.
+        // 2. Portapapeles, acciones y temporizadores.
+        w.process_clipboard(&mut ui)?;
         pump_actions(&mut ui, &mut app);
         let now = Instant::now();
         ui.tick(now);
         let app_deadline = app.tick(&mut ui, now);
+        w.process_clipboard(&mut ui)?;
         pump_actions(&mut ui, &mut app);
         if app.should_close() {
             closing = true;
@@ -498,9 +730,6 @@ pub fn run(config: WindowConfig, mut app: impl App) -> Result<RunReport, Error> 
         if mapped {
             let (pw, ph) = w.size;
             let mut rects = ui.render(w.pixels(), pw, ph);
-            if !first_frame_done {
-                mark("pintado");
-            }
             if !rects.is_empty() {
                 report.frames += 1;
             }
@@ -517,6 +746,7 @@ pub fn run(config: WindowConfig, mut app: impl App) -> Result<RunReport, Error> 
                 first_frame_done = true;
                 report.first_frame_ms = started.elapsed().as_secs_f64() * 1000.0;
                 report.memory_after_first_frame = MemoryReport::read();
+                mark("primer cuadro presentado");
                 if config.bench {
                     let m = report.memory_after_first_frame;
                     println!(
@@ -531,6 +761,7 @@ pub fn run(config: WindowConfig, mut app: impl App) -> Result<RunReport, Error> 
                         m.private_anon_kb,
                         m.shmem_kb
                     );
+                    let _ = std::io::stdout().flush();
                 }
                 if config.exit_after_first_frame {
                     break;

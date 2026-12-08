@@ -5,6 +5,7 @@
 #   reliquia.qa=fase1          -> Reporte Fase 1 (base sin systemd + zram + dbus/zbus + reliquia-session + RAM)
 #   reliquia.qa=audio-hotplug  -> Prueba PipeWire + WirePlumber + hotplug USB vía QMP
 #   reliquia.qa=apt-compat     -> Prueba compatibilidad Debian APT + reliquia-service-bridge
+#   reliquia.qa=fase2          -> Reporte Fase 2 (reliquia-ui sobre Xvfb/MIT-SHM, 640x480/1920x1080, 0% CPU, xdotool)
 
 QA_MODE=""
 for arg in $(cat /proc/cmdline 2>/dev/null); do
@@ -34,6 +35,9 @@ run_qa() {
             ;;
         fase1|audio-hotplug|apt-compat)
             /usr/local/bin/reliquia-fase1-qa "$QA_MODE"
+            ;;
+        fase2)
+            /usr/local/bin/reliquia-fase2-qa
             ;;
         *)
             echo "[reliquia-qa] Modo desconocido: $QA_MODE"

@@ -7,6 +7,15 @@ pub enum PointerButton {
     Secondary,
 }
 
+/// Selección X11 destino u origen del portapapeles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClipboardTarget {
+    /// Portapapeles explícito (`Ctrl+C` / `Ctrl+X` / `Ctrl+V`).
+    Clipboard,
+    /// Selección primaria X11 (selección de texto / clic central).
+    Primary,
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Modifiers {
     pub shift: bool,
@@ -70,6 +79,8 @@ pub enum Event {
     /// Rueda o *touchpad*, en píxeles lógicos (positivo = hacia abajo/derecha).
     Scroll { x: f32, y: f32, dx: f32, dy: f32 },
     Key(KeyEvent),
+    /// Texto recibido del portapapeles tras un pedido del widget.
+    Paste(String),
     FocusIn,
     FocusOut,
 }

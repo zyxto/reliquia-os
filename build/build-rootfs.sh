@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Genera un rootfs reproducible de Debian Stable + runit + kernel Linux LTS único usando mmdebstrap.
-# Soporta RELIQUIA_PROFILE=fase0 (TTY mínimo) y RELIQUIA_PROFILE=fase1 (Core completo sin systemd + audio + red).
+# Soporta RELIQUIA_PROFILE=fase0 (TTY mínimo), fase1 (Core sin systemd + audio + red)
+# y fase2 (Core + Xorg mínimo/Xvfb + fuentes + QA de reliquia-ui).
 
 set -euo pipefail
 
@@ -38,10 +39,18 @@ mkdir -p "$STAGE_DIR/etc/apt/apt.conf.d" "$STAGE_DIR/etc/apt/preferences.d" "$ST
 cp "$REPO_ROOT/config/apt/apt.conf.d/99reliquia-no-recommends" "$STAGE_DIR/etc/apt/apt.conf.d/"
 cp "$REPO_ROOT/config/apt/preferences.d/99reliquia-no-systemd" "$STAGE_DIR/etc/apt/preferences.d/"
 
-if [[ "$RELIQUIA_PROFILE" == "fase1" ]]; then
+HAS_CORE=0
+if [[ "$RELIQUIA_PROFILE" == "fase1" || "$RELIQUIA_PROFILE" == "fase2" ]]; then
+    HAS_CORE=1
+fi
+
+if [[ "$HAS_CORE" == "1" ]]; then
     cp "$REPO_ROOT/config/apt/apt.conf.d/99reliquia-service-bridge" "$STAGE_DIR/etc/apt/apt.conf.d/"
     cp "$REPO_ROOT/config/apt/preferences.d/99reliquia-no-wpasupplicant" "$STAGE_DIR/etc/apt/preferences.d/"
     cp -a "$REPO_ROOT/config/rootfs/." "$STAGE_DIR/"
+    if [[ "$RELIQUIA_PROFILE" == "fase2" ]]; then
+        cp "$REPO_ROOT/tests/test-fase2-x11.py" "$STAGE_DIR/usr/local/bin/reliquia-fase2-x11"
+    fi
 else
     # En fase0 copiamos solo el overlay mínimo TTY
     mkdir -p "$STAGE_DIR/etc/profile.d" "$STAGE_DIR/etc/udev" "$STAGE_DIR/etc/sv" "$STAGE_DIR/usr/local/bin"
@@ -61,7 +70,7 @@ chmod 0755 \
     "$STAGE_DIR/etc/sv/getty-ttyS0/finish" \
     "$STAGE_DIR/etc/sv/reliquia-qa-report/run"
 
-if [[ "$RELIQUIA_PROFILE" == "fase1" ]]; then
+if [[ "$HAS_CORE" == "1" ]]; then
     chmod 0755 \
         "$STAGE_DIR/usr/local/bin/reliquia-fase1-qa" \
         "$STAGE_DIR/etc/sv/reliquia-zram/run" \
@@ -69,10 +78,15 @@ if [[ "$RELIQUIA_PROFILE" == "fase1" ]]; then
         "$STAGE_DIR/etc/sv/elogind/run" \
         "$STAGE_DIR/etc/sv/iwd/run" \
         "$STAGE_DIR/etc/sv/network-manager/run"
+    if [[ "$RELIQUIA_PROFILE" == "fase2" ]]; then
+        chmod 0755 \
+            "$STAGE_DIR/usr/local/bin/reliquia-fase2-qa" \
+            "$STAGE_DIR/usr/local/bin/reliquia-fase2-x11"
+    fi
 fi
 
 install -m 0755 "$RELIQUIA_BIN" "$STAGE_DIR/usr/bin/reliquia"
-for applet in reliquia-session reliquia-wm reliquia-control-center reliquia-installer reliquia-service-bridge; do
+for applet in reliquia-session reliquia-wm reliquia-control-center reliquia-installer reliquia-service-bridge reliquia-ui-demo; do
     ln -sf reliquia "$STAGE_DIR/usr/bin/$applet"
 done
 
@@ -99,8 +113,8 @@ PACKAGES=(
     linux-image-amd64
 )
 
-# Paquetes adicionales del Core sin systemd + Plug & Play (Fase 1)
-if [[ "$RELIQUIA_PROFILE" == "fase1" ]]; then
+# Paquetes adicionales del Core sin systemd + Plug & Play (Fase 1+)
+if [[ "$HAS_CORE" == "1" ]]; then
     PACKAGES+=(
         apt
         ca-certificates
@@ -122,6 +136,20 @@ if [[ "$RELIQUIA_PROFILE" == "fase1" ]]; then
         iwd
         iproute2
         rfkill
+    )
+fi
+
+# Paquetes gráficos mínimos, fuentes del sistema y herramientas X11 de QA (Fase 2, base para Fase 3)
+if [[ "$RELIQUIA_PROFILE" == "fase2" ]]; then
+    PACKAGES+=(
+        xserver-xorg-core
+        xvfb
+        x11-xkb-utils
+        xkb-data
+        xdotool
+        xclip
+        fonts-cascadia-code
+        fonts-dejavu-core
     )
 fi
 
@@ -150,7 +178,7 @@ for n in 2 3 4 5 6; do
     rm -f "\$ROOT/etc/runit/runsvdir/default/getty-tty\${n}"
 done
 
-if [ "\$PROFILE" = "fase1" ]; then
+if [ "\$PROFILE" = "fase1" ] || [ "\$PROFILE" = "fase2" ]; then
     # Evitar duplicados si runit-services habilitó servicios auxiliares
     rm -f "\$ROOT/etc/runit/runsvdir/default/dbus.dep-fixer"
 
@@ -187,7 +215,7 @@ echo 'root:reliquia' | chroot "\$ROOT" chpasswd
 
 # 4. Verificar que los paquetes prohibidos NO estén instalados
 FORBIDDEN="systemd systemd-sysv pulseaudio"
-if [ "\$PROFILE" = "fase1" ]; then
+if [ "\$PROFILE" = "fase1" ] || [ "\$PROFILE" = "fase2" ]; then
     FORBIDDEN="\$FORBIDDEN wpasupplicant"
 fi
 for forbidden in \$FORBIDDEN; do
@@ -222,7 +250,7 @@ Package: systemd-sysv
 Pin: release *
 Pin-Priority: -1
 PREF
-if [ "$RELIQUIA_PROFILE" = "fase1" ]; then
+if [ "$RELIQUIA_PROFILE" = "fase1" ] || [ "$RELIQUIA_PROFILE" = "fase2" ]; then
 cat > "\$1/etc/apt/preferences.d/99reliquia-no-wpasupplicant" <<'PREF'
 Package: wpasupplicant
 Pin: release *

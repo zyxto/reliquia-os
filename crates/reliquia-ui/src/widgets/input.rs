@@ -1,8 +1,10 @@
 //! Campo de texto: normal, contraseña (con ojo para mostrar) y búsqueda (con atajo).
 
+use std::time::{Duration, Instant};
+
 use taffy::{AvailableSpace, Size, Style};
 
-use crate::event::{CursorShape, Event, Key, PointerButton};
+use crate::event::{ClipboardTarget, CursorShape, Event, Key, PointerButton};
 use crate::geom::Rect;
 use crate::icons::Icon;
 use crate::layout::StyleExt;
@@ -13,6 +15,23 @@ use crate::widget::{ActionKind, EventCx, State, Widget};
 
 const BULLET: char = '•';
 const ICON_GAP: f32 = 8.0;
+const MULTI_CLICK: Duration = Duration::from_millis(400);
+const CLICK_SLOP: f32 = 6.0;
+const MAX_UNDO: usize = 64;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct UndoEntry {
+    text: String,
+    cursor: usize,
+    anchor: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EditKind {
+    None,
+    InsertWord,
+    Delete,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputKind {
@@ -37,6 +56,10 @@ pub struct TextInput {
     focused: bool,
     dragging: bool,
     max_chars: usize,
+    last_click: Option<(Instant, f32, u8)>,
+    undo_stack: Vec<UndoEntry>,
+    redo_stack: Vec<UndoEntry>,
+    last_edit: EditKind,
 }
 
 impl TextInput {
@@ -56,6 +79,10 @@ impl TextInput {
             focused: false,
             dragging: false,
             max_chars: 1024,
+            last_click: None,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            last_edit: EditKind::None,
         }
     }
 
@@ -97,6 +124,9 @@ impl TextInput {
         self.text = text.chars().take(self.max_chars).collect();
         self.cursor = self.text.len();
         self.anchor = self.cursor;
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+        self.last_edit = EditKind::None;
         self.sync_shown();
     }
 
@@ -136,6 +166,104 @@ impl TextInput {
 
     fn has_selection(&self) -> bool {
         self.cursor != self.anchor
+    }
+
+    fn selected_text(&self) -> &str {
+        let (a, b) = self.selection();
+        &self.text[a..b]
+    }
+
+    fn can_copy(&self) -> bool {
+        self.kind != InputKind::Password || self.revealed
+    }
+
+    fn publish_primary(&self, cx: &mut EventCx<'_>) {
+        if self.has_selection() && self.can_copy() {
+            cx.copy_clipboard(ClipboardTarget::Primary, self.selected_text());
+        }
+    }
+
+    fn snapshot(&self) -> UndoEntry {
+        UndoEntry { text: self.text.clone(), cursor: self.cursor, anchor: self.anchor }
+    }
+
+    fn push_undo(&mut self) {
+        let snap = self.snapshot();
+        if self.undo_stack.last() != Some(&snap) {
+            if self.undo_stack.len() >= MAX_UNDO {
+                self.undo_stack.remove(0);
+            }
+            self.undo_stack.push(snap);
+        }
+        self.redo_stack.clear();
+    }
+
+    fn undo(&mut self) -> bool {
+        let Some(prev) = self.undo_stack.pop() else { return false };
+        let cur = self.snapshot();
+        if self.redo_stack.len() >= MAX_UNDO {
+            self.redo_stack.remove(0);
+        }
+        self.redo_stack.push(cur);
+        self.text = prev.text;
+        self.cursor = prev.cursor.min(self.text.len());
+        self.anchor = prev.anchor.min(self.text.len());
+        self.last_edit = EditKind::None;
+        true
+    }
+
+    fn redo(&mut self) -> bool {
+        let Some(next) = self.redo_stack.pop() else { return false };
+        let cur = self.snapshot();
+        if self.undo_stack.len() >= MAX_UNDO {
+            self.undo_stack.remove(0);
+        }
+        self.undo_stack.push(cur);
+        self.text = next.text;
+        self.cursor = next.cursor.min(self.text.len());
+        self.anchor = next.anchor.min(self.text.len());
+        self.last_edit = EditKind::None;
+        true
+    }
+
+    /// Rango (inicio, fin) en bytes de la palabra bajo `idx` (para doble clic).
+    fn word_bounds(&self, idx: usize) -> (usize, usize) {
+        if self.text.is_empty() {
+            return (0, 0);
+        }
+        let classify = |c: char| -> u8 {
+            if c.is_alphanumeric() || c == '_' {
+                1
+            } else if c.is_whitespace() {
+                2
+            } else {
+                3
+            }
+        };
+        let probe = if idx < self.text.len() { idx } else { self.prev_boundary(self.text.len()) };
+        let Some(ch) = self.text[probe..].chars().next() else {
+            return (0, self.text.len());
+        };
+        let cls = classify(ch);
+        let mut start = probe;
+        while start > 0 {
+            let p = self.prev_boundary(start);
+            if self.text[p..start].chars().next().is_some_and(|c| classify(c) == cls) {
+                start = p;
+            } else {
+                break;
+            }
+        }
+        let mut end = self.next_boundary(probe);
+        while end < self.text.len() {
+            let n = self.next_boundary(end);
+            if self.text[end..n].chars().next().is_some_and(|c| classify(c) == cls) {
+                end = n;
+            } else {
+                break;
+            }
+        }
+        (start, end)
     }
 
     fn prev_boundary(&self, i: usize) -> usize {
@@ -362,12 +490,52 @@ impl Widget for TextInput {
                     return true;
                 }
                 let idx = self.hit_cursor(cx.text, inner, *x);
-                self.cursor = idx;
-                if !cx.mods.shift {
-                    self.anchor = idx;
+                let now = Instant::now();
+                let clicks = match self.last_click {
+                    Some((at, lx, count)) if !cx.mods.shift && now.duration_since(at) <= MULTI_CLICK && (*x - lx).abs() <= CLICK_SLOP => {
+                        (count % 3) + 1
+                    }
+                    _ => 1,
+                };
+                self.last_click = Some((now, *x, clicks));
+                self.last_edit = EditKind::None;
+                match clicks {
+                    2 => {
+                        let (a, b) = self.word_bounds(idx);
+                        self.anchor = a;
+                        self.cursor = b;
+                        self.dragging = false;
+                        self.publish_primary(cx);
+                    }
+                    3 => {
+                        self.anchor = 0;
+                        self.cursor = self.text.len();
+                        self.dragging = false;
+                        self.publish_primary(cx);
+                    }
+                    _ => {
+                        self.cursor = idx;
+                        if !cx.mods.shift {
+                            self.anchor = idx;
+                        } else {
+                            self.publish_primary(cx);
+                        }
+                        self.dragging = true;
+                    }
                 }
-                self.dragging = true;
                 cx.request_focus();
+                cx.repaint();
+                true
+            }
+            Event::PointerDown { x, button: PointerButton::Middle, .. } => {
+                let (inner, _, _) = self.parts(cx.rect, cx.text);
+                let idx = self.hit_cursor(cx.text, inner, *x);
+                self.cursor = idx;
+                self.anchor = idx;
+                self.dragging = false;
+                self.last_edit = EditKind::None;
+                cx.request_focus();
+                cx.request_paste(ClipboardTarget::Primary);
                 cx.repaint();
                 true
             }
@@ -381,16 +549,32 @@ impl Widget for TextInput {
                 true
             }
             Event::PointerUp { .. } => {
+                let was_dragging = self.dragging;
                 self.dragging = false;
+                if was_dragging {
+                    self.publish_primary(cx);
+                }
+                true
+            }
+            Event::Paste(text) => {
+                if !text.is_empty() {
+                    self.push_undo();
+                    self.last_edit = EditKind::None;
+                    self.insert(text);
+                    self.changed(cx);
+                }
                 true
             }
             Event::Key(k) => {
                 let shift = k.mods.shift;
                 let ctrl = k.mods.ctrl;
-                let moved = |s: &mut Self, to: usize| {
+                let moved = |s: &mut Self, to: usize, cx: &mut EventCx<'_>| {
                     s.cursor = to;
+                    s.last_edit = EditKind::None;
                     if !shift {
                         s.anchor = to;
+                    } else {
+                        s.publish_primary(cx);
                     }
                 };
                 match &k.key {
@@ -399,6 +583,8 @@ impl Widget for TextInput {
                         true
                     }
                     Key::Escape if self.kind == InputKind::Search && !self.text.is_empty() => {
+                        self.push_undo();
+                        self.last_edit = EditKind::None;
                         self.text.clear();
                         self.cursor = 0;
                         self.anchor = 0;
@@ -406,21 +592,33 @@ impl Widget for TextInput {
                         true
                     }
                     Key::Backspace => {
-                        if !self.delete_selection() && self.cursor > 0 {
-                            let from = if ctrl { self.prev_word(self.cursor) } else { self.prev_boundary(self.cursor) };
-                            self.text.replace_range(from..self.cursor, "");
-                            self.cursor = from;
-                            self.anchor = from;
+                        if self.has_selection() || self.cursor > 0 {
+                            if self.last_edit != EditKind::Delete || ctrl || self.has_selection() {
+                                self.push_undo();
+                            }
+                            self.last_edit = if ctrl || self.has_selection() { EditKind::None } else { EditKind::Delete };
+                            if !self.delete_selection() && self.cursor > 0 {
+                                let from = if ctrl { self.prev_word(self.cursor) } else { self.prev_boundary(self.cursor) };
+                                self.text.replace_range(from..self.cursor, "");
+                                self.cursor = from;
+                                self.anchor = from;
+                            }
+                            self.changed(cx);
                         }
-                        self.changed(cx);
                         true
                     }
                     Key::Delete => {
-                        if !self.delete_selection() && self.cursor < self.text.len() {
-                            let to = if ctrl { self.next_word(self.cursor) } else { self.next_boundary(self.cursor) };
-                            self.text.replace_range(self.cursor..to, "");
+                        if self.has_selection() || self.cursor < self.text.len() {
+                            if self.last_edit != EditKind::Delete || ctrl || self.has_selection() {
+                                self.push_undo();
+                            }
+                            self.last_edit = if ctrl || self.has_selection() { EditKind::None } else { EditKind::Delete };
+                            if !self.delete_selection() && self.cursor < self.text.len() {
+                                let to = if ctrl { self.next_word(self.cursor) } else { self.next_boundary(self.cursor) };
+                                self.text.replace_range(self.cursor..to, "");
+                            }
+                            self.changed(cx);
                         }
-                        self.changed(cx);
                         true
                     }
                     Key::Left => {
@@ -431,7 +629,7 @@ impl Widget for TextInput {
                         } else {
                             self.prev_boundary(self.cursor)
                         };
-                        moved(self, to);
+                        moved(self, to, cx);
                         cx.repaint();
                         true
                     }
@@ -443,29 +641,71 @@ impl Widget for TextInput {
                         } else {
                             self.next_boundary(self.cursor)
                         };
-                        moved(self, to);
+                        moved(self, to, cx);
                         cx.repaint();
                         true
                     }
                     Key::Home => {
-                        moved(self, 0);
+                        moved(self, 0, cx);
                         cx.repaint();
                         true
                     }
                     Key::End => {
                         let end = self.text.len();
-                        moved(self, end);
+                        moved(self, end, cx);
                         cx.repaint();
                         true
                     }
                     Key::Char('a') | Key::Char('A') if ctrl => {
                         self.anchor = 0;
                         self.cursor = self.text.len();
+                        self.last_edit = EditKind::None;
+                        self.publish_primary(cx);
                         cx.repaint();
+                        true
+                    }
+                    Key::Char('c') | Key::Char('C') if ctrl => {
+                        if self.has_selection() && self.can_copy() {
+                            cx.copy_clipboard(ClipboardTarget::Clipboard, self.selected_text());
+                        }
+                        true
+                    }
+                    Key::Char('x') | Key::Char('X') if ctrl => {
+                        if self.has_selection() {
+                            if self.can_copy() {
+                                cx.copy_clipboard(ClipboardTarget::Clipboard, self.selected_text());
+                            }
+                            self.push_undo();
+                            self.last_edit = EditKind::None;
+                            self.delete_selection();
+                            self.changed(cx);
+                        }
+                        true
+                    }
+                    Key::Char('v') | Key::Char('V') if ctrl => {
+                        cx.request_paste(ClipboardTarget::Clipboard);
+                        true
+                    }
+                    Key::Char('z') | Key::Char('Z') if ctrl => {
+                        let changed = if shift { self.redo() } else { self.undo() };
+                        if changed {
+                            self.changed(cx);
+                        }
+                        true
+                    }
+                    Key::Char('y') | Key::Char('Y') if ctrl => {
+                        if self.redo() {
+                            self.changed(cx);
+                        }
                         true
                     }
                     _ => match &k.text {
                         Some(t) if !ctrl && !k.mods.alt && !t.is_empty() => {
+                            let is_ws = t.chars().all(char::is_whitespace);
+                            if self.has_selection() || self.last_edit != EditKind::InsertWord || is_ws {
+                                self.push_undo();
+                            }
+                            self.last_edit = if is_ws { EditKind::None } else { EditKind::InsertWord };
                             self.insert(t);
                             self.changed(cx);
                             true
@@ -482,6 +722,9 @@ impl Widget for TextInput {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::event::{KeyEvent, Modifiers};
+    use crate::widget::ClipboardOp;
+    use crate::{ThemeMode, Ui};
 
     #[test]
     fn word_jumps() {
@@ -489,6 +732,15 @@ mod tests {
         assert_eq!(t.prev_word(t.text.len()), "netbook taller-".len());
         assert_eq!(t.prev_word("netbook ".len()), 0);
         assert_eq!(t.next_word(0), "netbook".len());
+    }
+
+    #[test]
+    fn word_bounds_selects_word_and_punctuation() {
+        let t = TextInput::text_field().value("hola mundo-2");
+        assert_eq!(t.word_bounds(2), (0, 4));
+        assert_eq!(t.word_bounds(7), (5, 10));
+        assert_eq!(t.word_bounds(10), (10, 11));
+        assert_eq!(t.word_bounds(12), (11, 12));
     }
 
     #[test]
@@ -505,5 +757,71 @@ mod tests {
         let mut t = TextInput::text_field().max_chars(4);
         t.insert("ñandú");
         assert_eq!(t.text(), "ñand");
+    }
+
+    #[test]
+    fn double_click_copy_paste_and_undo_redo() {
+        let mut ui = Ui::new(ThemeMode::Light, 1.0, 400, 120);
+        let root = ui.root();
+        let id = ui.add(root, TextInput::text_field().value("hola mundo"));
+        ui.update();
+        let rect = ui.rect(id);
+
+        // Doble clic sobre «hola» selecciona la palabra y publica PRIMARY.
+        let click_x = rect.x + 18.0;
+        let click_y = rect.center().1;
+        ui.pointer_down(click_x, click_y, PointerButton::Primary);
+        ui.pointer_up(click_x, click_y, PointerButton::Primary);
+        ui.pointer_down(click_x, click_y, PointerButton::Primary);
+        ui.pointer_up(click_x, click_y, PointerButton::Primary);
+        assert_eq!(ui.get::<TextInput>(id).unwrap().selected_text(), "hola");
+        assert!(ui.take_clipboard_ops().contains(&ClipboardOp::Copy {
+            target: ClipboardTarget::Primary,
+            text: "hola".into(),
+        }));
+
+        // Ctrl+C copia a CLIPBOARD.
+        let ctrl = Modifiers { ctrl: true, ..Default::default() };
+        ui.key(KeyEvent { key: Key::Char('c'), text: None, mods: ctrl });
+        assert_eq!(
+            ui.take_clipboard_ops(),
+            vec![ClipboardOp::Copy { target: ClipboardTarget::Clipboard, text: "hola".into() }]
+        );
+
+        // Ctrl+V pide pegar y al entregar el texto reemplaza la selección.
+        ui.key(KeyEvent { key: Key::Char('v'), text: None, mods: ctrl });
+        assert_eq!(
+            ui.take_clipboard_ops(),
+            vec![ClipboardOp::RequestPaste { target: ClipboardTarget::Clipboard, widget: id }]
+        );
+        ui.deliver_paste(id, "chau".into());
+        assert_eq!(ui.get::<TextInput>(id).unwrap().text(), "chau mundo");
+
+        // Ctrl+Z deshace y Ctrl+Shift+Z rehace.
+        ui.key(KeyEvent { key: Key::Char('z'), text: None, mods: ctrl });
+        assert_eq!(ui.get::<TextInput>(id).unwrap().text(), "hola mundo");
+        let ctrl_shift = Modifiers { ctrl: true, shift: true, ..Default::default() };
+        ui.key(KeyEvent { key: Key::Char('z'), text: None, mods: ctrl_shift });
+        assert_eq!(ui.get::<TextInput>(id).unwrap().text(), "chau mundo");
+
+        // Clic central pide PRIMARY.
+        ui.pointer_down(click_x, click_y, PointerButton::Middle);
+        assert!(ui.take_clipboard_ops().contains(&ClipboardOp::RequestPaste {
+            target: ClipboardTarget::Primary,
+            widget: id,
+        }));
+    }
+
+    #[test]
+    fn hidden_password_does_not_leak_to_clipboard() {
+        let mut ui = Ui::new(ThemeMode::Light, 1.0, 400, 120);
+        let root = ui.root();
+        let id = ui.add(root, TextInput::password().value("secreto"));
+        ui.update();
+        ui.set_focus(Some(id), true);
+        let ctrl = Modifiers { ctrl: true, ..Default::default() };
+        ui.key(KeyEvent { key: Key::Char('a'), text: None, mods: ctrl });
+        ui.key(KeyEvent { key: Key::Char('c'), text: None, mods: ctrl });
+        assert!(ui.take_clipboard_ops().is_empty());
     }
 }

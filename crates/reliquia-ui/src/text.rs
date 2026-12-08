@@ -22,6 +22,9 @@ pub const UI_FAMILY: &str = "Albert Sans";
 /// Monoespaciadas, en orden de preferencia (la primera que exista gana).
 const MONO_CANDIDATES: &[(&str, &str)] = &[
     ("/usr/share/fonts/truetype/cascadia-code/CascadiaCode.ttf", "Cascadia Code"),
+    ("/usr/share/fonts/truetype/cascadia-code/CascadiaCode-Regular.ttf", "Cascadia Code"),
+    ("/usr/share/fonts/truetype/cascadia-code/CascadiaMono.ttf", "Cascadia Mono"),
+    ("/usr/share/fonts/truetype/cascadia-code/CascadiaMono-Regular.ttf", "Cascadia Mono"),
     ("/usr/share/fonts/reliquia/CascadiaCode.ttf", "Cascadia Code"),
     ("~/.local/share/fonts/CascadiaCode.ttf", "Cascadia Code"),
     ("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf", "DejaVu Sans Mono"),
@@ -32,6 +35,18 @@ const FALLBACK_CANDIDATES: &[&str] = &[
     "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
     "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
 ];
+
+/// Usa `Shaping::Basic` para texto latino simple (ASCII, acentos latinos y signos
+/// tipográficos de la UI) y `Shaping::Advanced` (HarfRust) para cualquier escritura
+/// compleja, marcas combinantes o emoji.
+fn shaping_for(text: &str) -> Shaping {
+    let simple = text.chars().all(|c| {
+        let u = c as u32;
+        (u >= 0x20 && u <= 0x024F)
+            || matches!(c, '\n' | '\t' | '\u{00A0}' | '\u{2011}' | '\u{2013}' | '\u{2014}' | '\u{2018}' | '\u{2019}' | '\u{201C}' | '\u{201D}' | '\u{2022}' | '\u{2026}' | '\u{202F}')
+    });
+    if simple { Shaping::Basic } else { Shaping::Advanced }
+}
 
 fn expand_home(p: &str) -> Option<std::path::PathBuf> {
     match p.strip_prefix("~/") {
@@ -160,6 +175,9 @@ pub struct TextLayout {
     generation: u32,
     needs_text: bool,
     needs_metrics: bool,
+    shaped: bool,
+    single_line_unclipped: bool,
+    cached_size: (f32, f32),
 }
 
 impl TextLayout {
@@ -175,11 +193,18 @@ impl TextLayout {
             generation: u32::MAX,
             needs_text: true,
             needs_metrics: true,
+            shaped: false,
+            single_line_unclipped: false,
+            cached_size: (0.0, style.line_height),
         }
     }
 
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    pub fn overflow(&self) -> Overflow {
+        self.overflow
     }
 
     pub fn style(&self) -> TextStyle {
@@ -219,6 +244,28 @@ impl TextLayout {
     /// Moldea para un ancho lógico (o sin límite) y devuelve el tamaño lógico.
     pub fn layout(&mut self, ts: &mut TextSystem, width: Option<f32>) -> (f32, f32) {
         let scale = ts.scale;
+        let effective_width = match self.overflow {
+            Overflow::Clip => None,
+            _ => width,
+        };
+        let same_width = match (self.width, effective_width) {
+            (None, None) => true,
+            (Some(a), Some(b)) => (a - b).abs() < 0.01,
+            _ => false,
+        };
+        let fits_without_reshaping = self.single_line_unclipped
+            && match effective_width {
+                None => true,
+                Some(w) => self.cached_size.0 <= w - 0.5,
+            };
+        if self.shaped
+            && self.generation == ts.generation
+            && !self.needs_metrics
+            && !self.needs_text
+            && (same_width || fits_without_reshaping)
+        {
+            return self.cached_size;
+        }
         if self.generation != ts.generation {
             self.generation = ts.generation;
             self.needs_metrics = true;
@@ -236,19 +283,19 @@ impl TextLayout {
         }
         if self.needs_text {
             let attrs = self.attrs(ts);
-            self.buffer.set_text(&self.text, &attrs, Shaping::Advanced, None);
+            self.buffer.set_text(&self.text, &attrs, shaping_for(&self.text), None);
             self.needs_text = false;
         }
-        let width = match self.overflow {
-            Overflow::Clip => None,
-            _ => width,
-        };
-        if width != self.width {
-            self.width = width;
-        }
+        self.width = effective_width;
         self.buffer.set_size(self.width.map(|w| (w * scale).max(1.0)), None);
         self.buffer.shape_until_scroll(&mut ts.fonts, false);
-        self.measured(scale)
+        self.shaped = true;
+        let (mw, mh) = self.measured(scale);
+        self.cached_size = (mw, mh);
+        let one_line = mh <= self.style.line_height * 1.1 && !self.text.contains('\n');
+        let not_clipped = effective_width.is_none_or(|w| mw <= w - 0.5);
+        self.single_line_unclipped = one_line && not_clipped;
+        self.cached_size
     }
 
     fn measured(&self, scale: f32) -> (f32, f32) {

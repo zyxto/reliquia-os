@@ -10,7 +10,9 @@
 //! `--screenshot archivo.png` (sin servidor X), `--qa carpeta` (capturas en todas las
 //! resoluciones certificadas + informe de desbordes), `--bench`, `--exit-after-first-frame`.
 
+use std::io::Write as _;
 use std::path::PathBuf;
+use std::time::Instant;
 
 use crate::app::{App, WindowConfig, mark_process_start, render_headless};
 use crate::compose;
@@ -72,6 +74,7 @@ fn network_rows() -> Vec<ListRow> {
 struct Ids {
     theme: Option<Id>,
     tabs: Option<Id>,
+    scroll: Option<Id>,
     pages: Vec<Id>,
     slider: Option<Id>,
     slider_label: Option<Id>,
@@ -107,11 +110,50 @@ struct Ids {
 pub struct Demo {
     ids: Ids,
     initial_page: usize,
+    built_pages: [bool; 3],
+    trace_actions: bool,
+    traced_layout: bool,
+    last_scroll_y: f32,
+    last_focused: Option<Id>,
 }
 
 impl Demo {
     pub fn new(initial_page: usize) -> Self {
-        Self { ids: Ids::default(), initial_page }
+        Self {
+            ids: Ids::default(),
+            initial_page,
+            built_pages: [false; 3],
+            trace_actions: std::env::var_os("RELIQUIA_TRACE_ACTIONS").is_some(),
+            traced_layout: false,
+            last_scroll_y: 0.0,
+            last_focused: None,
+        }
+    }
+
+    pub fn with_trace_actions(mut self, enabled: bool) -> Self {
+        self.trace_actions = enabled;
+        self
+    }
+
+    fn widget_tag(&self, id: Id) -> &'static str {
+        let s = Some(id);
+        if s == self.ids.theme {
+            "theme"
+        } else if s == self.ids.tabs {
+            "tabs"
+        } else if s == self.ids.name_field {
+            "name_field"
+        } else if s == self.ids.slider {
+            "slider"
+        } else if s == self.ids.filter {
+            "filter"
+        } else if s == self.ids.open_dialog {
+            "open_dialog"
+        } else if s == self.ids.wifi_switch {
+            "wifi_switch"
+        } else {
+            "widget"
+        }
     }
 
     /// Fila documentada: título y nota a la izquierda, contenido a la derecha.
@@ -128,6 +170,7 @@ impl Demo {
 
     fn build_components(&mut self, ui: &mut Ui, parent: Id) {
         let scroll = ui.add(parent, ScrollView::new());
+        self.ids.scroll = Some(scroll);
         let page = ui.add(scroll, Frame::new());
         ui.set_responsive(page, col().pad4(20.0, 32.0, 32.0, 32.0), col().pad4(16.0, 16.0, 24.0, 16.0));
         ui.add(
@@ -219,7 +262,7 @@ impl Demo {
         ui.add(r, Switch::new(false));
         ui.add(r, Label::new("Modo avión"));
         ui.add(r, Switch::new(true));
-        ui.add(r, Label::new("Wi‑Fi"));
+        ui.add(r, Label::new("Wi-Fi"));
         ui.add(r, Switch::new(false).disabled(true));
         ui.add(r, Label::new("Bluetooth (sin adaptador)").color(Tok::TextTertiary));
 
@@ -249,7 +292,7 @@ impl Demo {
             "Pestañas y segmentos",
             "Pestañas para secciones; segmentos para elegir entre 2 y 4 valores sin abrir un menú.",
         );
-        let t = ui.add(c, Tabs::new(&["General", "Wi‑Fi", "Cableada", "VPN"], 1));
+        let t = ui.add(c, Tabs::new(&["General", "Wi-Fi", "Cableada", "VPN"], 1));
         ui.update_style(t, |s| s.align_self = Some(Align::START));
         let sg = ui.add(c, Segmented::new(&["Claro", "Oscuro", "Automático"], 0));
         ui.update_style(sg, |s| s.align_self = Some(Align::START));
@@ -279,7 +322,7 @@ impl Demo {
         let r = ui.add(c, Frame::row().with_style(row().gap(12.0).wrap()));
         self.ids.open_dialog = Some(ui.add(r, Button::secondary("Pedir autorización").with_icon(Icon::Shield)));
         self.ids.open_notification = Some(ui.add(r, Button::secondary("Mostrar notificación").with_icon(Icon::Headphones)));
-        self.ids.open_popover = Some(ui.add(r, Button::secondary("Wi‑Fi").with_icon(Icon::WifiStrong)));
+        self.ids.open_popover = Some(ui.add(r, Button::secondary("Wi-Fi").with_icon(Icon::WifiStrong)));
     }
 
     fn build_network(&mut self, ui: &mut Ui, parent: Id) {
@@ -323,7 +366,7 @@ impl Demo {
         // En compacto, el título ya está en la barra de arriba: no se repite.
         let heading = compose::heading(ui, content, "Internet y red", type_scale::HEADING, None);
         ui.set_responsive(heading, col().gap(4.0), col().hidden());
-        let t = ui.add(content, Tabs::new(&["General", "Wi‑Fi", "Cableada", "VPN"], 1));
+        let t = ui.add(content, Tabs::new(&["General", "Wi-Fi", "Cableada", "VPN"], 1));
         let _ = t;
 
         let card = ui.add(
@@ -332,7 +375,7 @@ impl Demo {
         );
         ui.add(card, IconView::new(Icon::WifiStrong));
         let texts = ui.add(card, Frame::new().with_style(col().gap(2.0).grow(1.0).shrink(1.0).min_w(0.0)));
-        ui.add(texts, Label::new("Wi‑Fi").text_style(type_scale::STRONG));
+        ui.add(texts, Label::new("Wi-Fi").text_style(type_scale::STRONG));
         let status = ui.add(
             texts,
             Label::new("Conectado a Biblioteca Popular · 192.168.0.14").text_style(type_scale::SMALL).color(Tok::TextSecondary),
@@ -417,7 +460,7 @@ impl Demo {
     fn build_popover(&mut self, ui: &mut Ui) {
         let p = compose::popover(ui, 300.0);
         let head = ui.add(p, Frame::row().with_style(row().gap(8.0).pad_xy(8.0, 6.0)));
-        let l = ui.add(head, Label::new("Wi‑Fi").text_style(type_scale::STRONG));
+        let l = ui.add(head, Label::new("Wi-Fi").text_style(type_scale::STRONG));
         ui.update_style(l, |s| s.flex_grow = 1.0);
         self.ids.popover_switch = Some(ui.add(head, Switch::new(true)));
         ui.add(p, Divider::horizontal());
@@ -469,7 +512,22 @@ impl Demo {
         }
     }
 
-    fn show_page(&self, ui: &mut Ui, page: usize) {
+    fn ensure_page_built(&mut self, ui: &mut Ui, page: usize) {
+        if page >= self.built_pages.len() || self.built_pages[page] {
+            return;
+        }
+        let Some(&parent) = self.ids.pages.get(page) else { return };
+        self.built_pages[page] = true;
+        match page {
+            0 => self.build_components(ui, parent),
+            1 => self.build_network(ui, parent),
+            2 => self.build_list(ui, parent),
+            _ => {}
+        }
+    }
+
+    fn show_page(&mut self, ui: &mut Ui, page: usize) {
+        self.ensure_page_built(ui, page);
         for (i, p) in self.ids.pages.iter().enumerate() {
             ui.set_visible(*p, i == page);
         }
@@ -507,17 +565,25 @@ impl App for Demo {
             let p = ui.add(pages, Frame::new().with_style(col().grow(1.0).min_h(0.0)));
             self.ids.pages.push(p);
         }
-        let p = self.ids.pages.clone();
-        self.build_components(ui, p[0]);
-        self.build_network(ui, p[1]);
-        self.build_list(ui, p[2]);
-        self.build_dialog(ui);
-        self.build_notification(ui);
-        self.build_popover(ui);
+        // Solo se arma la página visible al arrancar; las demás y las capas flotantes se construyen a demanda.
         self.show_page(ui, self.initial_page);
     }
 
     fn action(&mut self, ui: &mut Ui, a: Action) {
+        if self.trace_actions {
+            let tag = self.widget_tag(a.id);
+            match &a.kind {
+                ActionKind::TextChanged(t) => println!("qa:action={tag}:TextChanged:{t}"),
+                ActionKind::Submitted(t) => println!("qa:action={tag}:Submitted:{t}"),
+                ActionKind::ValueChanged(v) => println!("qa:action={tag}:ValueChanged:{v:.0}"),
+                ActionKind::Selected(i) => println!("qa:action={tag}:Selected:{i}"),
+                ActionKind::Toggled(b) => println!("qa:action={tag}:Toggled:{b}"),
+                ActionKind::Clicked => println!("qa:action={tag}:Clicked"),
+                ActionKind::Activated(i) => println!("qa:action={tag}:Activated:{i}"),
+                ActionKind::Dismissed => println!("qa:action={tag}:Dismissed"),
+            }
+            let _ = std::io::stdout().flush();
+        }
         let id = Some(a.id);
         match a.kind {
             ActionKind::Selected(i) if id == self.ids.theme => {
@@ -543,6 +609,9 @@ impl App for Demo {
             }
             ActionKind::TextChanged(t) if id == self.ids.filter => self.apply_filter(ui, &t),
             ActionKind::Clicked if id == self.ids.open_dialog => {
+                if self.ids.dialog.is_none() {
+                    self.build_dialog(ui);
+                }
                 if let (Some(d), Some(pw)) = (&self.ids.dialog, self.ids.dialog_password) {
                     let root = d.root;
                     ui.with::<TextInput, _>(pw, |t| {
@@ -587,6 +656,9 @@ impl App for Demo {
                 }
             }
             ActionKind::Clicked if id == self.ids.open_notification => {
+                if self.ids.notification.is_none() {
+                    self.build_notification(ui);
+                }
                 if let Some(n) = self.ids.notification {
                     if !ui.is_open(n) {
                         ui.open_corner(n);
@@ -599,11 +671,17 @@ impl App for Demo {
                 }
             }
             ActionKind::Clicked if id == self.ids.open_popover => {
+                if self.ids.popover.is_none() {
+                    self.build_popover(ui);
+                }
                 if let (Some(p), Some(anchor)) = (self.ids.popover, self.ids.open_popover) {
                     ui.open_popover(anchor, p);
                 }
             }
             ActionKind::Clicked if id == self.ids.menu_button => {
+                if self.ids.menu_popover.is_none() {
+                    self.build_popover(ui);
+                }
                 if let (Some(p), Some(anchor)) = (self.ids.menu_popover, self.ids.menu_button) {
                     ui.open_popover(anchor, p);
                 }
@@ -624,6 +702,51 @@ impl App for Demo {
             }
             _ => {}
         }
+    }
+
+    fn tick(&mut self, ui: &mut Ui, _now: Instant) -> Option<Instant> {
+        if self.trace_actions {
+            if !self.traced_layout {
+                self.traced_layout = true;
+                println!("qa:mono_font={}", ui.text_system().mono_family().unwrap_or("none"));
+                for (name, opt_id) in [
+                    ("theme", self.ids.theme),
+                    ("tabs", self.ids.tabs),
+                    ("scroll", self.ids.scroll),
+                    ("name_field", self.ids.name_field),
+                    ("slider", self.ids.slider),
+                ] {
+                    if let Some(id) = opt_id {
+                        let r = ui.rect(id);
+                        println!("qa:rect={name}:{:.0},{:.0},{:.0},{:.0}", r.x, r.y, r.w, r.h);
+                    }
+                }
+                let _ = std::io::stdout().flush();
+            }
+            if let Some(s) = self.ids.scroll {
+                let off = ui.get::<ScrollView>(s).map_or(0.0, ScrollView::offset);
+                if (off - self.last_scroll_y).abs() > 0.5 {
+                    self.last_scroll_y = off;
+                    println!("qa:scroll={off:.1}");
+                    for (name, opt_id) in [("name_field", self.ids.name_field), ("slider", self.ids.slider)] {
+                        if let Some(id) = opt_id {
+                            let r = ui.rect(id);
+                            println!("qa:rect={name}:{:.0},{:.0},{:.0},{:.0}", r.x, r.y, r.w, r.h);
+                        }
+                    }
+                    let _ = std::io::stdout().flush();
+                }
+            }
+            let focused = ui.focused();
+            if focused != self.last_focused {
+                self.last_focused = focused;
+                if let Some(f) = focused {
+                    println!("qa:focus={}", self.widget_tag(f));
+                    let _ = std::io::stdout().flush();
+                }
+            }
+        }
+        None
     }
 }
 
@@ -686,13 +809,14 @@ pub fn run(args: &[String]) -> i32 {
     let mut cfg = WindowConfig::new("reliquia-ui · demo", "reliquia-ui-demo");
     let mut screenshot: Option<PathBuf> = None;
     let mut page = 0;
+    let mut trace_actions = std::env::var_os("RELIQUIA_TRACE_ACTIONS").is_some();
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "-h" | "--help" => {
                 println!(
                     "Uso: reliquia ui-demo [--size AxB] [--theme claro|oscuro] [--scale N] [--page componentes|red|lista]\n\
-                     \x20                     [--screenshot archivo.png] [--qa carpeta] [--bench] [--exit-after-first-frame]"
+                     \x20                     [--screenshot archivo.png] [--qa carpeta] [--bench] [--exit-after-first-frame] [--trace-actions]"
                 );
                 return 0;
             }
@@ -716,6 +840,7 @@ pub fn run(args: &[String]) -> i32 {
             "--qa" => return run_qa(it.next().map_or_else(|| PathBuf::from("out/ui-qa"), PathBuf::from)),
             "--bench" => cfg.bench = true,
             "--exit-after-first-frame" => cfg.exit_after_first_frame = true,
+            "--trace-actions" => trace_actions = true,
             other => {
                 eprintln!("reliquia ui-demo: opción desconocida '{other}'");
                 return 2;
@@ -735,7 +860,7 @@ pub fn run(args: &[String]) -> i32 {
         println!("{}", path.display());
         return 0;
     }
-    match crate::app::run(cfg, Demo::new(page)) {
+    match crate::app::run(cfg, Demo::new(page).with_trace_actions(trace_actions)) {
         Ok(_) => 0,
         Err(e) => {
             eprintln!("reliquia ui-demo: {e}");

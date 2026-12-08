@@ -11,7 +11,7 @@ use crate::geom::{DirtyRegion, IRect, Rect};
 use crate::paint::{PaintCx, Resources};
 use crate::text::TextSystem;
 use crate::theme::{Theme, Tok};
-use crate::widget::{Action, ActionKind, EventCx, Id, State, Widget, downcast_mut, downcast_ref};
+use crate::widget::{Action, ActionKind, ClipboardOp, EventCx, Id, State, Widget, downcast_mut, downcast_ref};
 use crate::widgets::{Frame, Radio, TooltipBubble};
 use crate::{COMPACT_BREAKPOINT_PX, ThemeMode, Viewport};
 
@@ -118,6 +118,7 @@ pub struct Ui {
     needs_layout: bool,
     needs_place: bool,
     actions: Vec<Action>,
+    clipboard_ops: Vec<ClipboardOp>,
     responsive_nodes: Vec<Id>,
     tooltip_pending: Option<(Id, Instant)>,
     tooltip_shown: Option<Id>,
@@ -148,6 +149,7 @@ impl Ui {
             needs_layout: true,
             needs_place: true,
             actions: Vec::new(),
+            clipboard_ops: Vec::new(),
             responsive_nodes: Vec::new(),
             tooltip_pending: None,
             tooltip_shown: None,
@@ -426,6 +428,19 @@ impl Ui {
 
     pub fn has_pending_actions(&self) -> bool {
         !self.actions.is_empty()
+    }
+
+    pub fn take_clipboard_ops(&mut self) -> Vec<ClipboardOp> {
+        std::mem::take(&mut self.clipboard_ops)
+    }
+
+    /// Entrega texto recibido del portapapeles al widget que lo pidió (o al que tiene el foco).
+    pub fn deliver_paste(&mut self, widget: Id, text: String) {
+        self.update();
+        let target = if self.tree.get_node_context(widget).is_some() { Some(widget) } else { self.ix.focus };
+        if let Some(id) = target {
+            self.dispatch(id, &Event::Paste(text));
+        }
     }
 
     pub fn cursor(&self) -> CursorShape {
@@ -810,7 +825,15 @@ impl Ui {
         let before = self.actions.len();
         let (handled, req, toggled_radio) = {
             let Some(node) = self.tree.get_node_context_mut(id) else { return false };
-            let mut cx = EventCx::new(id, node.abs, &mut self.res.text, &self.theme, self.mods, &mut self.actions);
+            let mut cx = EventCx::new(
+                id,
+                node.abs,
+                &mut self.res.text,
+                &self.theme,
+                self.mods,
+                &mut self.actions,
+                &mut self.clipboard_ops,
+            );
             let handled = node.widget.event(ev, &mut cx);
             let req = cx.req;
             let radio = downcast_ref::<Radio>(node.widget.as_ref()).map(|r| r.group);

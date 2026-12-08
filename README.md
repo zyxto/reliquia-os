@@ -30,27 +30,25 @@ Para el diseño detallado, presupuesto de RAM y hoja de ruta por fases, consult�
   - **Red + D-Bus en Rust (`reliquia-dbus` sobre `zbus` sin `tokio`):** `NetworkManager` + `iwd` (sin `wpasupplicant`), clientes nativos para NetworkManager, `elogind`, `Polkit` y `BlueZ` (`reliquia dbus probe`, `reliquia net status|devices|wifi`).
   - **Compatibilidad Debian (`reliquia-service-bridge`):** traductor `.service` → `runit` disparado por `DPkg::Post-Invoke`, validado instalando `openssh-server`, `rsync` y `nginx` vía `apt-get` en QEMU sin arrastrar `systemd`.
   - **Consumo real en QEMU (512 MiB RAM, 1 vCPU):** **~75.3 MiB** en frío (sistema base + red + D-Bus + elogind + polkitd) y **~85.2 MiB** con sesión PipeWire + WirePlumber activa (binario multi-call `reliquia`: **1.4 MB**).
-- **Fase 2 — Motor visual `reliquia-ui`: implementado, con pendientes para cerrarla (ver abajo):**
-  - **Diseño de referencia:** `reliquia-ui.figcraft` (FigCraft): tokens Claro/Oscuro, componentes y una maqueta de escritorio. Los colores viven en `reliquia-core::theme` (fuente única para WM, apps y el futuro tema GTK/Qt); Albert Sans va embebida (OFL) y los íconos SVG se exportaron del diseño a `crates/reliquia-ui/assets/`.
-  - **Backend X11 puro Rust:** `x11rb` + **MIT-SHM sobre `memfd`** (Xorg lee el mismo búfer que pinta `tiny-skia`, sin copia; *fallback* a `PutImage`), cursores del tema, `WM_DELETE_WINDOW`, escala por `RELIQUIA_SCALE`/`Xft.dpi`, teclado con AltGr y teclas muertas (á é í ó ú ü ñ) sin `libxkbcommon`.
-  - **Bucle sobre `epoll` (`polling`), sin `tokio`:** sin temporizadores propios en reposo (solo despierta por eventos X o por la demora de una ayuda emergente).
-  - **Dirty rectangles:** solo se repinta lo que cambió; recorte por primitiva (sin capas del tamaño de la ventana).
-  - **Layout `taffy`** (Flexbox/Grid) con estilos responsivos a cada lado del breakpoint de **720 px** y áreas desplazables con barra de 4/6 px.
-  - **Texto `cosmic-text`** (shaping real, caché de glifos) e **íconos `resvg`** rasterizados una vez por tamaño y teñidos al pintar.
-  - **Catálogo de widgets:** botón (4 tipos, foco por teclado), campo de texto/contraseña/búsqueda, casilla, opción (grupos), interruptor, deslizador, progreso, pestañas, segmentos, **lista virtual** (50 000 filas, solo moldea las visibles), área desplazable, etiqueta, ayuda emergente, popover, diálogo modal y notificación. Foco con Tab/Mayús+Tab, Escape y clic afuera cierran capas.
-  - **Demo `reliquia ui-demo`** (applet del binario multi-call): catálogo, módulo «Red» al estilo Centro de Control (la barra lateral colapsa a menú bajo 720 px) y lista virtual con filtro.
-  - **Mediciones (release, Xephyr 1366×768, 7 dic 2026):** primer cuadro **11,6–18 ms** desde el inicio del proceso; memoria anónima propia **~2,0 MB** (1,75 MB a 640×480); PSS 6,6–8,6 MB incluyendo el código del binario (compartido entre applets) y la mitad del segmento SHM. Pintado completo de 960×640: **~1,1 ms** en caliente, ~3–5 ms en frío. Binario `reliquia`: **5,0 MB** (antes 1,4 MB).
-  - **QA sin servidor X:** `reliquia ui-demo --qa out/ui-qa` captura 3 páginas × 2 temas × 640×480, 800×600, 1024×600, 1366×768 y 1920×1080, y falla si algo se sale de su contenedor o de la ventana: **30/30 sin desbordes**. 22 tests en `reliquia-ui` y 3 de la paleta en `reliquia-core` (incluye contraste WCAG AA en ambos modos).
+- **Fase 2 — Completada y verificada en QEMU (25/25 gates PASS):**
+  - **Diseño de referencia:** `reliquia-ui.figcraft` (FigCraft): tokens Claro/Oscuro, componentes y maqueta de escritorio. Los colores viven en `reliquia-core::theme` (fuente única para WM, apps y el futuro tema GTK/Qt); Albert Sans va embebida (OFL), `fonts-cascadia-code` y `fonts-dejavu-core` están instalados en el rootfs, y los 17 íconos SVG viven en `crates/reliquia-ui/assets/icons/`.
+  - **Backend X11 puro Rust:** `x11rb` + **MIT-SHM sobre `memfd`** en pipeline con `MapWindow` (Xorg lee el mismo búfer que pinta `tiny-skia`, sin copia; *fallback* automático a `PutImage`), cursores del tema cargados de forma diferida, `WM_DELETE_WINDOW`, escala por `RELIQUIA_SCALE`/`Xft.dpi`, **portapapeles X11 (`CLIPBOARD`/`PRIMARY`)** completo (ICCCM `SelectionRequest`/`SelectionNotify`/`TARGETS`/`UTF8_STRING`/`STRING`) y teclado con AltGr y teclas muertas (á é í ó ú ü ñ) sin `libxkbcommon`.
+  - **Bucle sobre `epoll` (`polling`), sin `tokio`:** confirmado en test automático en QEMU con **0,0 % CPU y 0 despertares** en reposo durante 2,5 s sin entrada.
+  - **Dirty rectangles + Layout `taffy` + Texto `cosmic-text`:** solo se repinta lo que cambió; Flexbox/Grid con breakpoint de **720 px**, áreas desplazables y **pestañas con desplazamiento horizontal**; shaping automático (`Shaping::Basic` para latín simple, `Shaping::Advanced` para escrituras complejas) con caché de medición y glifos; rasterizado vectorial ligero de íconos SVG directo sobre `tiny-skia` (con `resvg` disponible tras la feature opcional `full-svg`).
+  - **Catálogo de widgets:** botón (4 tipos, foco por teclado), campo de texto/contraseña/búsqueda (**doble/triple clic, deshacer/rehacer `Ctrl+Z`/`Ctrl+Shift+Z`/`Ctrl+Y`, portapapeles `CLIPBOARD`/`PRIMARY`**, protección de contraseñas ocultas), casilla, opción (grupos), interruptor, deslizador, progreso, pestañas (con scroll horizontal), segmentos, **lista virtual** (50 000 filas, solo moldea las visibles), área desplazable, etiqueta, ayuda emergente, popover, diálogo modal y notificación. Foco con Tab/Mayús+Tab, Escape y clic afuera cierran capas.
+  - **Demo `reliquia ui-demo`** (applet del binario multi-call): catálogo, módulo «Red» al estilo Centro de Control (la barra lateral colapsa a menú bajo 720 px) y lista virtual con filtro, con construcción bajo demanda de páginas/capas ocultas y modo `--trace-actions` para QA interactivo.
+  - **Mediciones reales en QEMU (512 MiB RAM, 1 vCPU, KVM, `Xvfb` + `MIT-SHM`):**
+    - `640×480`: primer cuadro **5,6 ms** (mediana, `< 20 ms`) · RAM anónima **1,24 MB** (`1268 kB < 4 MB`) · PSS `5,35 MiB`.
+    - `1920×1080`: primer cuadro **18,7 ms** (mediana, `< 20 ms`) · RAM anónima **1,32 MB** (`1352 kB < 4 MB`) · PSS `9,00 MiB`.
+    - **Reposo (2,5 s sin entrada):** **0,0 % CPU**, `0` ticks, `0` cambios de contexto voluntarios.
+    - **Binario multi-call `reliquia`:** **4,17 MiB** (reducido desde `5,0 MB` al deduplicar `skrifa`/`read-fonts`/`font-types` y reemplazar el árbol XML de `usvg`/`filtra`/`fearless_simd` por el parser vectorial directo sobre `tiny-skia`).
+    - **Regresión Fase 1 Core sobre la imagen `fase2` (con `xserver-xorg-core`, `xvfb` y fuentes instalados):** **13/13 PASS**, RAM con sesión PipeWire+WirePlumber **85,02 MiB** (sin impacto en RAM base).
+  - **QA automatizado:** **30/30 capturas sin desbordes** (`640×480` → `1920×1080`, ambos temas), **11/11 pruebas de interacción real con `xdotool` + `xclip` + `setxkbmap es`** (clic, Tab, teclas muertas `é`/`ñ`, doble clic, `CLIPBOARD`/`PRIMARY` entre procesos, `Ctrl+Z`, rueda del mouse, arrastre del deslizador y cambio de pestaña), **26 tests unitarios** en `reliquia-ui` y **40 tests** en el workspace.
 
-### Pendiente para cerrar Fase 2
+### Listo para Fase 3 (`ReliquiaWM`)
 
-- [ ] **Gate en QEMU** (`tests/qemu-fase2.py`): hoy la imagen no trae Xorg (llega en Fase 3). Hay que sumar `xserver-xorg-core` mínimo (o `Xvfb`) al perfil y medir ahí arranque y RAM de `reliquia ui-demo --bench --exit-after-first-frame` en 640×480 y 1920×1080 (en Xephyr no se pudo probar 1920×1080 real: la ventana quedó limitada a 1366×768).
-- [ ] **Confirmar 0 % de CPU en reposo** con una medición sin entrada (en la prueba con Xephyr los despertares venían del puntero real pasando sobre la ventana) y dejarla como test automático.
-- [ ] **Interacción real automatizada:** probar con `xdotool` (clic, Tab, escritura con teclas muertas, arrastre del deslizador, rueda) además de las capturas estáticas.
-- [ ] **Portapapeles X11** (`CLIPBOARD`/`PRIMARY`) en los campos de texto: no está; tampoco hay doble clic para seleccionar palabra ni deshacer.
-- [ ] **Tamaño del binario:** pasó de 1,4 a 5,0 MB; revisar dependencias (hay dos versiones de `skrifa` entre `cosmic-text` y `swash`, y `usvg` trae parser XML completo).
-- [ ] **Fuentes en la imagen:** agregar `fonts-cascadia-code` y `fonts-dejavu-core` al rootfs (Albert Sans ya va embebida).
-- [ ] **Pendientes menores:** escalado fraccionario probado solo en tests (no en pantalla HiDPI real); pestañas sin desplazamiento horizontal si no entran; sin animaciones (decisión: cero CPU en reposo); sin accesibilidad (AT-SPI) todavía.
+- El perfil `fase2` ya incluye `xserver-xorg-core`, `xvfb`, `x11-xkb-utils`, `fonts-cascadia-code`, `fonts-dejavu-core` y el motor visual `reliquia-ui` verificado de punta a punta; la imagen está lista para construir `ReliquiaWM` encima.
+- *Notas menores dejadas para fases posteriores:* prueba de escalado fraccionario en monitor HiDPI físico (cubierto hoy por tests unitarios), sin animaciones continuas (decisión de diseño para mantener 0 % CPU en reposo) y accesibilidad AT-SPI planificada para una iteración posterior.
 
 ---
 
@@ -82,13 +80,13 @@ sudo apt-get install -y \
 
 ## Cómo compilar y probar
 
-### Flujo completo de Fase 1 (tests Rust + rootfs + imagen ext4 + suites QEMU)
+### Flujo completo de Fase 2 (tests Rust + QA sin X + rootfs + imagen ext4 + gate QEMU)
 
 ```bash
-make fase1
+make fase2
 ```
 
-También podés reproducir el perfil mínimo TTY de Fase 0 con `make fase0`.
+También podés reproducir los perfiles anteriores con `make fase1` o `make fase0`.
 
 ### Comandos individuales
 
@@ -96,13 +94,15 @@ También podés reproducir el perfil mínimo TTY de Fase 0 con `make fase0`.
 | :--- | :--- |
 | `make rust-test` | Ejecuta los tests unitarios de todo el workspace Rust. |
 | `make rust-build` | Compila el binario multi-call `target/release/reliquia`. |
-| `make rootfs` | Genera el rootfs Debian Stable + `runit` + kernel LTS en `out/` (`RELIQUIA_PROFILE=fase1` por defecto). |
-| `make image` | Empaqueta el rootfs en una imagen ext4 booteable (`out/reliquia-fase1.img`). |
+| `make rootfs` | Genera el rootfs Debian Stable + `runit` + kernel LTS en `out/` (`RELIQUIA_PROFILE=fase2` por defecto). |
+| `make image` | Empaqueta el rootfs en una imagen ext4 booteable (`out/reliquia-fase2.img`). |
 | `make test-fase1-core` | Suite QEMU de Fase 1: `runit`, `zram`, `reliquia dbus probe`, `reliquia-session` (`< 100 ms`) y presupuesto RAM. |
 | `make test-fase1-audio` | Suite QEMU de audio: PipeWire + WirePlumber + hotplug USB real vía QMP sin reiniciar apps. |
 | `make test-fase1-apt` | Suite QEMU de compatibilidad Debian: `apt-get install` real + hook `reliquia-service-bridge`. |
 | `make test-fase1` | Ejecuta las 3 suites de Fase 1 (`core`, `audio`, `apt`). |
 | `make test-fase2` | Tests de `reliquia-ui` + QA de capturas sin servidor X en 5 resoluciones y 2 temas (`out/ui-qa/`). |
+| `make test-fase2-x11` | Pruebas X11 locales bajo `Xvfb`: arranque, 0 % CPU en reposo e interacción (`xdotool`/`xclip`). |
+| `make test-fase2-qemu` | Gate QEMU completo de Fase 2 (25 checks: MIT-SHM 640×480 y 1920×1080, < 20 ms, < 4 MB, 0 % CPU, `xdotool`/`xclip`, fuentes). |
 | `make ui-demo` | Abre la demo de `reliquia-ui` en tu sesión X11 e imprime arranque y memoria. |
 | `make test-qemu` | Ejecuta la validación TTY mínima de Fase 0 (`< 70 MiB`). |
 | `make run-tty` | Arranca la imagen en QEMU con TTY interactiva por consola serie. |
@@ -131,7 +131,7 @@ RELIQUIA_TRACE=1 reliquia ui-demo                 # tiempos por etapa del arranq
 Podés personalizar el build sobrescribiendo variables definidas en [`build/common.sh`](./build/common.sh):
 
 ```bash
-RELIQUIA_PROFILE=fase1 \
+RELIQUIA_PROFILE=fase2 \
 DEBIAN_SUITE=trixie \
 DEBIAN_MIRROR=http://deb.debian.org/debian \
 IMAGE_SIZE_MB=2048 \
@@ -162,7 +162,7 @@ make rootfs image
 ├── build/                         # Scripts reproducibles (`build-rootfs.sh`, `build-image.sh`)
 ├── config/                        # Overlays rootfs (/etc, APT, runit, PipeWire/WirePlumber, NM+iwd)
 ├── assets/                        # Recursos gráficos (SVGs, fuentes, temas)
-└── tests/                         # Suites QEMU automatizadas (`qemu-fase0.py`, `qemu-fase1.py`)
+└── tests/                         # Suites QEMU y X11 (`qemu-fase0.py`, `qemu-fase1.py`, `qemu-fase2.py`, `test-fase2-x11.py`)
 ```
 
 ---
@@ -172,4 +172,5 @@ make rootfs image
 Al ejecutar las suites de QEMU se generan automáticamente reportes JSON y logs de consola serie en `out/reports/`:
 - `fase0-report.json` / `fase0-boot.log` (`make test-qemu`)
 - `fase1-{core,audio,apt,all}-report.json` y `fase1-{core,audio,apt}.log` (`make test-fase1`)
+- `fase2-report.json` / `fase2-qemu.log` (`make test-fase2-qemu`)
 - Capturas PNG de `reliquia-ui` en `out/ui-qa/` (`make test-fase2`)
